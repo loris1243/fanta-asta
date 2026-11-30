@@ -40,6 +40,9 @@ const ROLE_COLUMN_MAP: Record<string, string> = {
     A: 'a_val'
 }
 
+// Minimum time between two consecutive bids on the same nomination
+const BID_COOLDOWN_MS = 3000
+
 type BidRow = {
     id: number
     team_id: string
@@ -154,6 +157,56 @@ export default function LiveAuctionPage() {
     const auctionChannelRef = useRef<any>(null)
     const finalizingRef = useRef(false)
     const initSequenceRef = useRef(0)
+    const isPlacingBidRef = useRef(false)
+    const lastSeenBidRef = useRef<{ nominationId: number | null; bidId: number | null }>({
+        nominationId: null,
+        bidId: null
+    })
+
+    const [isPlacingBid, setIsPlacingBid] = useState(false)
+    const [cooldownEndsAt, setCooldownEndsAt] = useState(0)
+    const [cooldownNow, setCooldownNow] = useState(() => Date.now())
+    const cooldownRemainingMs = Math.max(0, cooldownEndsAt - cooldownNow)
+    const isBidCoolingDown = cooldownRemainingMs > 0
+    const cooldownSeconds = Math.ceil(cooldownRemainingMs / 1000)
+
+    // Start the cooldown whenever a new bid shows up (own or from other teams)
+    useEffect(() => {
+        const nominationId: number | null = currentNomination?.id ?? null
+        const lastBid = bids.length > 0 ? bids[bids.length - 1] : null
+        const seen = lastSeenBidRef.current
+
+        if (seen.nominationId !== nominationId) {
+            lastSeenBidRef.current = { nominationId, bidId: lastBid?.id ?? null }
+            setCooldownEndsAt(0)
+            if (lastBid) {
+                // Joining mid-auction: only wait for what is left of the last bid's cooldown
+                const age = Date.now() - new Date(lastBid.created_at).getTime()
+                const remaining = Math.min(BID_COOLDOWN_MS, Math.max(0, BID_COOLDOWN_MS - age))
+                if (remaining > 0) {
+                    setCooldownNow(Date.now())
+                    setCooldownEndsAt(Date.now() + remaining)
+                }
+            }
+            return
+        }
+
+        if (lastBid && lastBid.id !== seen.bidId) {
+            lastSeenBidRef.current = { nominationId, bidId: lastBid.id }
+            setCooldownNow(Date.now())
+            setCooldownEndsAt(Date.now() + BID_COOLDOWN_MS)
+        }
+    }, [bids, currentNomination?.id])
+
+    useEffect(() => {
+        if (cooldownEndsAt <= Date.now()) return
+        const timer = setInterval(() => {
+            const now = Date.now()
+            setCooldownNow(now)
+            if (now >= cooldownEndsAt) clearInterval(timer)
+        }, 250)
+        return () => clearInterval(timer)
+    }, [cooldownEndsAt])
 
     const getRealTeamData = (playerTeam: string) => {
         if (!playerTeam) return null
@@ -1300,6 +1353,13 @@ export default function LiveAuctionPage() {
             return
         }
 
+        if (isPlacingBidRef.current) return
+
+        if (Date.now() < cooldownEndsAt) {
+            alert('Un’offerta è appena stata registrata: attendi qualche secondo prima di rilanciare.')
+            return
+        }
+
         if (newAmount <= currentBid) {
             alert("L'offerta deve essere superiore all'offerta corrente!")
             return
@@ -1327,44 +1387,65 @@ export default function LiveAuctionPage() {
             }
         }
 
-        const { data: bidRow, error: bidInsertError } = await supabase
-            .from('auction_bids')
-            .insert({
-                auction_id: id,
-                nomination_id: currentNomination.id,
-                team_id: myTeamId,
-                amount: newAmount
-            })
-            .select('id, team_id, amount, created_at')
-            .single()
+        isPlacingBidRef.current = true
+        setIsPlacingBid(true)
 
-        if (bidInsertError) {
-            console.error('Errore inserimento offerta:', bidInsertError)
-            alert("Errore durante l'offerta. Riprova.")
-            return
+        try {
+            // Atomic claim: succeeds only if nobody has raised the bid in the meantime
+            const { data: claimedRows, error: nominationError } = await supabase
+                .from('auction_nominations')
+                .update({
+                    current_bid: newAmount,
+                    highest_bidder_team_id: myTeamId
+                })
+                .eq('id', currentNomination.id)
+                .eq('status', 'in_corso')
+                .or(`current_bid.is.null,current_bid.lt.${newAmount}`)
+                .select('id')
+
+            if (nominationError) {
+                console.error('Errore aggiornamento nomination:', nominationError)
+                alert("Errore durante l'offerta. Riprova.")
+                return
+            }
+
+            if (!claimedRows || claimedRows.length === 0) {
+                alert('Un’altra offerta è stata appena registrata. Controlla l’offerta corrente e riprova.')
+                await fetchCurrentNomination()
+                return
+            }
+
+            const { data: bidRow, error: bidInsertError } = await supabase
+                .from('auction_bids')
+                .insert({
+                    auction_id: id,
+                    nomination_id: currentNomination.id,
+                    team_id: myTeamId,
+                    amount: newAmount
+                })
+                .select('id, team_id, amount, created_at')
+                .single()
+
+            if (bidInsertError) {
+                console.error('Errore inserimento offerta:', bidInsertError)
+                alert("Errore durante l'offerta. Riprova.")
+                await fetchCurrentNomination()
+                return
+            }
+
+            if (bidRow) {
+                setBids((prev) =>
+                    prev.some((bid) => bid.id === bidRow.id) ? prev : [...prev, bidRow as BidRow]
+                )
+            }
+
+            setCurrentBid(newAmount)
+            setHighestTeamId(myTeamId)
+            setCustomBidValue('')
+        } finally {
+            isPlacingBidRef.current = false
+            setIsPlacingBid(false)
         }
-
-        if (bidRow) {
-            setBids((prev) => [...prev, bidRow as BidRow])
-        }
-
-        const { error: nominationError } = await supabase
-            .from('auction_nominations')
-            .update({
-                current_bid: newAmount,
-                highest_bidder_team_id: myTeamId
-            })
-            .eq('id', currentNomination.id)
-
-        if (nominationError) {
-            console.error('Errore aggiornamento nomination:', nominationError)
-            alert("L'offerta è stata salvata nello storico, ma non è stato possibile aggiornare l'asta.")
-            return
-        }
-
-        setCurrentBid(newAmount)
-        setHighestTeamId(myTeamId)
-        setCustomBidValue('')
     }
 
     const confirmRoleBudgetBid = async () => {
@@ -2099,7 +2180,7 @@ export default function LiveAuctionPage() {
                                         <>
                                             <div className="grid grid-cols-3 gap-3">
                                                 <button
-                                                    disabled={isRoleFull}
+                                                    disabled={isRoleFull || isBidCoolingDown || isPlacingBid}
                                                     onClick={() => handlePlaceBid(currentBid + 1)}
                                                     className="py-3 bg-surface-elevated hover:bg-surface-hover disabled:opacity-45 disabled:cursor-not-allowed rounded-xl font-bold uppercase text-sm transition"
                                                 >
@@ -2107,7 +2188,7 @@ export default function LiveAuctionPage() {
                                                 </button>
 
                                                 <button
-                                                    disabled={isRoleFull}
+                                                    disabled={isRoleFull || isBidCoolingDown || isPlacingBid}
                                                     onClick={() => handlePlaceBid(currentBid + 5)}
                                                     className="py-3 bg-surface-elevated hover:bg-surface-hover disabled:opacity-45 disabled:cursor-not-allowed rounded-xl font-bold uppercase text-sm transition"
                                                 >
@@ -2115,7 +2196,7 @@ export default function LiveAuctionPage() {
                                                 </button>
 
                                                 <button
-                                                    disabled={isRoleFull}
+                                                    disabled={isRoleFull || isBidCoolingDown || isPlacingBid}
                                                     onClick={() => handlePlaceBid(currentBid + 10)}
                                                     className="py-3 bg-primary hover:bg-primary-hover disabled:opacity-45 disabled:cursor-not-allowed rounded-xl font-bold uppercase text-sm transition"
                                                 >
@@ -2134,7 +2215,7 @@ export default function LiveAuctionPage() {
                                                 />
 
                                                 <button
-                                                    disabled={isRoleFull}
+                                                    disabled={isRoleFull || isBidCoolingDown || isPlacingBid}
                                                     onClick={() => {
                                                         const value = parseInt(customBidValue)
                                                         if (isNaN(value) || value <= currentBid) {
@@ -2145,9 +2226,15 @@ export default function LiveAuctionPage() {
                                                     }}
                                                     className="px-6 py-3 bg-success hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed rounded-xl font-black text-xs uppercase transition"
                                                 >
-                                                    Rilancia
+                                                    {isBidCoolingDown ? `Attendi ${cooldownSeconds}s` : 'Rilancia'}
                                                 </button>
                                             </div>
+
+                                            {isBidCoolingDown && (
+                                                <p className="text-xs text-muted text-center">
+                                                    Offerta appena registrata: potrai rilanciare tra {cooldownSeconds}s.
+                                                </p>
+                                            )}
                                         </>
                                     )}
 
