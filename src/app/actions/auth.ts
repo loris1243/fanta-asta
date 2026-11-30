@@ -23,6 +23,9 @@ export async function loginWithUsername(username: string, password: string) {
 
   if (error) {
     console.error('Errore Login Supabase:', error.message)
+    if (error.message.toLowerCase().includes('banned')) {
+      return { success: false, error: 'Account disabilitato. Contatta un amministratore.' }
+    }
     return { success: false, error: `Errore Supabase: ${error.message}` }
   }
 

@@ -203,7 +203,7 @@ export default function WaitingRoomPage() {
 
       const { data: teamData, error: teamError } = await supabase
         .from('league_teams')
-        .select('id')
+        .select('id, budget')
         .eq('user_id', user.id)
         .maybeSingle()
 
@@ -228,7 +228,11 @@ export default function WaitingRoomPage() {
 
         const totalSpent = boughtPlayers?.reduce((acc, player) => acc + (player.price || 0), 0) ?? 0
 
-        setRemainingBudget(Math.max(initialBudget - totalSpent, 0))
+        setRemainingBudget(
+          typeof teamData.budget === 'number'
+            ? teamData.budget
+            : Math.max(initialBudget - totalSpent, 0)
+        )
 
         const { error: upsertError } = await supabase
           .from('auction_participants')
@@ -299,6 +303,18 @@ export default function WaitingRoomPage() {
             } else if (newStatus === 'conclusa') {
               await fetchTransactions(auctionId)
             }
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'auctions',
+            filter: `id=eq.${auctionId}`,
+          },
+          () => {
+            router.push('/')
           }
         )
         .subscribe()

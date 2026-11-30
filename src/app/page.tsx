@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { getCurrentUser, logout } from '../app/actions/auth'
-import { createAuction } from '../app/actions/auctions'
+import { createAuction, terminateAuction } from '../app/actions/auctions'
 import DashboardSidebar from '../components/DashboardSidebar'
 import PresentationModal from '../components/PresentationModal'
 import { supabase } from '../lib/supabaseClient'
@@ -41,6 +41,7 @@ interface AuctionItem {
   id: string
   status: string
   created_at: string
+  is_demo?: boolean
 }
 
 /* ============================================================
@@ -85,6 +86,11 @@ function AuctionContent({
         <div className="min-w-0">
           <p className="font-bold text-white uppercase tracking-wide truncate">
             Asta #{item.id.slice(0, 6)}
+            {item.is_demo && (
+              <span className="ml-2 px-1.5 py-0.5 rounded-md bg-info/15 text-info border border-info/30 text-[9px] font-black tracking-wider align-middle">
+                DEMO
+              </span>
+            )}
           </p>
 
           <p className="text-[10px] text-muted-2 truncate">
@@ -114,7 +120,7 @@ function AuctionContent({
           {isInCorso ? 'In corso' : isNuova ? 'Nuova' : isTerminata ? 'Conclusa' : item.status}
         </span>
 
-        {user.role === 'admin' && !isTerminata && (
+        {user.role === 'admin' && (!isTerminata || item.is_demo) && (
           <button
             onClick={(e) => handleDeleteAuction(item.id, e)}
             type="button"
@@ -182,18 +188,19 @@ export default function DashboardPage() {
       }
 
       let currentTeamId = null
+      let currentTeamBudget: number | null = null
 
       if (u?.id) {
         try {
           const { data: teamData } = await supabase
             .from('league_teams')
-            .select('id, name, logo_url')
+            .select('id, name, logo_url, budget')
             .eq('user_id', u.id)
             .maybeSingle()
 
           if (teamData?.name) {
             currentTeamId = teamData.id
-
+            currentTeamBudget = teamData.budget ?? null
             setTeam({
               id: teamData.id,
               name: teamData.name,
@@ -212,7 +219,9 @@ export default function DashboardPage() {
             .select('price')
             .eq('team_id', currentTeamId)
 
-          if (boughtPlayers && boughtPlayers.length > 0) {
+          if (typeof currentTeamBudget === 'number') {
+            setRemainingBudget(currentTeamBudget)
+          } else if (boughtPlayers && boughtPlayers.length > 0) {
             const totalSpent = boughtPlayers.reduce(
               (acc, curr) => acc + (curr.price || 0),
               0
@@ -252,7 +261,7 @@ export default function DashboardPage() {
       try {
         const { data: auctionData } = await supabase
           .from('auctions')
-          .select('id, status, created_at')
+          .select('*')
           .order('created_at', { ascending: false })
           .limit(5)
 
@@ -287,7 +296,7 @@ export default function DashboardPage() {
         async () => {
           const { data: updatedAuctions } = await supabase
             .from('auctions')
-            .select('id, status, created_at')
+            .select('*')
             .order('created_at', { ascending: false })
             .limit(5)
 
@@ -338,8 +347,8 @@ export default function DashboardPage() {
     return name.charAt(0).toUpperCase() + name.slice(1)
   }
 
-  const handleNewAuctionClick = async () => {
-    const res = await createAuction()
+  const handleNewAuctionClick = async (isDemo = false) => {
+    const res = await createAuction(isDemo)
 
     if (!res.success) {
       alert(res.error || "Errore durante l'avvio della nuova asta.")
@@ -358,14 +367,12 @@ export default function DashboardPage() {
     }
 
     try {
-      const { error } = await supabase
-        .from('auctions')
-        .delete()
-        .eq('id', auctionId)
+      // Elimina l'asta con tutti i dati collegati (e restituisce i crediti spesi)
+      const result = await terminateAuction(auctionId)
 
-      if (error) {
+      if (!result.success) {
         alert(
-          "Errore durante l'eliminazione dell'asta: " + error.message
+          "Errore durante l'eliminazione dell'asta: " + result.error
         )
       } else {
         setAuctions((prev) =>
@@ -628,7 +635,31 @@ export default function DashboardPage() {
 
                     {user.role === 'admin' && (
                       <button
-                        onClick={handleNewAuctionClick}
+                        onClick={() => handleNewAuctionClick(true)}
+                        type="button"
+                        title="Asta di prova: nessun movimento di budget o giocatori"
+                        className="
+                          inline-flex items-center gap-1.5
+                          px-3.5 py-2
+                          bg-surface-elevated
+                          hover:bg-surface-hover
+                          border border-info/30
+                          text-info
+                          text-xs font-bold
+                          rounded-xl
+                          transition-all
+                          active:scale-[0.98]
+                          cursor-pointer
+                        "
+                      >
+                        <Plus className="w-4 h-4" />
+                        Asta demo
+                      </button>
+                    )}
+
+                    {user.role === 'admin' && (
+                      <button
+                        onClick={() => handleNewAuctionClick()}
                         type="button"
                         className="
                           inline-flex items-center gap-1.5

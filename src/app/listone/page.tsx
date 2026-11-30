@@ -113,7 +113,7 @@ export default function ListonePage() {
       try {
         const { data: teamData, error: teamError } = await supabase
           .from('league_teams')
-          .select('id, name, logo_url')
+          .select('id, name, logo_url, budget')
           .eq('user_id', currentUser.id)
           .maybeSingle()
 
@@ -147,10 +147,12 @@ export default function ListonePage() {
             ) ?? 0
 
           setRemainingBudget(
-            Math.max(
-              initialBudget - totalSpent,
-              0
-            )
+            typeof teamData.budget === 'number'
+              ? teamData.budget
+              : Math.max(
+                  initialBudget - totalSpent,
+                  0
+                )
           )
         }
       } catch (error) {

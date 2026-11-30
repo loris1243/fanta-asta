@@ -1,7 +1,10 @@
 'use server'
 
 import { createClient } from '@supabase/supabase-js'
+import { headers } from 'next/headers'
+import { revalidatePath } from 'next/cache'
 import { createServerSupabaseClient } from '../../lib/supabaseServer'
+import { requireAdmin } from '../../lib/requireAdmin'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -51,8 +54,109 @@ export async function updateTeamBudget(teamId: string, newBudget: number) {
   }
 }
 
+// Tables wiped by a new season, in an order that respects foreign keys.
+// `key` is a column that is never null, used to match every row; `optional` tables may not exist yet.
+const NEW_SEASON_TABLES: { table: string; key: string; optional?: boolean }[] = [
+  { table: 'league_team_players', key: 'id' },
+  { table: 'auction_transactions', key: 'id' },
+  { table: 'auction_bids', key: 'id' },
+  { table: 'auction_withdrawals', key: 'id' },
+  { table: 'auction_nominations', key: 'id' },
+  { table: 'auction_participants', key: 'auction_id' },
+  { table: 'demo_team_players', key: 'id', optional: true },
+  { table: 'demo_auction_transactions', key: 'id', optional: true },
+  { table: 'auctions', key: 'id' },
+  { table: 'user_targets', key: 'id' },
+  { table: 'players', key: 'id' },
+  { table: 'league_teams', key: 'id' },
+]
+
+// On localhost the operation is a dry run: every step is only logged, nothing touches the database.
+export async function startNewSeason(newLeagueName: string) {
+  const log: string[] = []
+
+  try {
+    const leagueName = (newLeagueName || '').trim()
+    if (!leagueName) {
+      return { success: false, dryRun: false, log, error: 'Inserisci il nome della nuova lega.' }
+    }
+
+    const supabase = await createServerSupabaseClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return { success: false, dryRun: false, log, error: 'Non autorizzato' }
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single()
+
+    if (profile?.role !== 'admin') {
+      return { success: false, dryRun: false, log, error: 'Solo gli admin possono avviare una nuova stagione.' }
+    }
+
+    const host = ((await headers()).get('host') || '').split(':')[0]
+    const dryRun = host === 'localhost' || host === '127.0.0.1' || host === '[::1]'
+    const prefix = dryRun ? '[DRY-RUN]' : '[NEW-SEASON]'
+
+    const record = (message: string) => {
+      const line = `${prefix} ${message}`
+      log.push(line)
+      console.log(line)
+    }
+
+    record(`Nuova stagione avviata da ${user.id} (host: ${host})`)
+    if (dryRun) record('Ambiente locale: nessuna operazione verrà eseguita sul database.')
+
+    for (const { table, key, optional } of NEW_SEASON_TABLES) {
+      if (dryRun) {
+        record(`DELETE FROM ${table} (tutte le righe)`)
+        continue
+      }
+
+      const { error } = await supabaseAdmin.from(table).delete().not(key, 'is', null)
+
+      if (error) {
+        if (optional) {
+          record(`SKIP ${table}: ${error.message}`)
+          continue
+        }
+        record(`ERRORE su ${table}: ${error.message}`)
+        throw error
+      }
+
+      record(`DELETE FROM ${table} completato`)
+    }
+
+    if (dryRun) {
+      record(`UPDATE league_settings SET league_name = '${leagueName}'`)
+    } else {
+      const { error } = await supabaseAdmin
+        .from('league_settings')
+        .update({ league_name: leagueName })
+        .not('id', 'is', null)
+
+      if (error) {
+        record(`ERRORE su league_settings: ${error.message}`)
+        throw error
+      }
+
+      record(`UPDATE league_settings: nome lega impostato a '${leagueName}'`)
+      revalidatePath('/', 'layout')
+    }
+
+    record('Nuova stagione completata.')
+    return { success: true, dryRun, log }
+  } catch (err: any) {
+    console.error('Errore durante la creazione della nuova stagione:', err)
+    return { success: false, dryRun: false, log, error: err.message || 'Errore imprevisto.' }
+  }
+}
+
 export async function swapPlayerTeam(leagueTeamPlayerId: string, targetTeamId: string) {
-  // Opzionale ma consigliato: verifica che chi chiama sia admin tramite getCurrentUser o simili se già integrato
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
   try {
     const { error } = await supabaseAdmin
       .from('league_team_players')
@@ -74,6 +178,9 @@ export async function swapPlayersBetweenTeams(
   playerInSourceTeamId: string, // ID del record league_team_players del giocatore che cedi
   playerInTargetTeamId: string  // ID del record league_team_players del giocatore che ricevi in cambio
 ) {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
   try {
     // 1. Recupera i dettagli e il prezzo del primo giocatore e la sua squadra
     const { data: tpSource, error: errSource } = await supabaseAdmin
@@ -184,6 +291,9 @@ export async function swapPlayersBetweenTeams(
 }
 
 export async function releasePlayer(teamPlayerId: string, actionType: 'refund' | 'swap', newPlayerId?: string) {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
   try {
     // 1. Recupera i dettagli del giocatore attualmente in rosa
     const { data: teamPlayer, error: tpError } = await supabaseAdmin
@@ -287,6 +397,9 @@ export async function releasePlayer(teamPlayerId: string, actionType: 'refund' |
 
 // 1. Recupera la lista di tutti gli utenti dal DB
 export async function getUsers(): Promise<UserProfile[]> {
+  const admin = await requireAdmin()
+  if (!admin.ok) return []
+
   const { data, error } = await supabaseAdmin
     .from('profiles')
     .select('id, username, role, created_at')
@@ -306,6 +419,9 @@ export async function createDirectUser(params: {
   password: string
   role: 'admin' | 'user'
 }) {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
   const { username, password, role } = params
   const internalEmail = `${username.toLowerCase().trim()}@fanta.local`
 
@@ -341,6 +457,13 @@ export async function createDirectUser(params: {
 
 // 3. Elimina un utente sia da Auth che dalla tabella profiles
 export async function deleteUserByAdmin(userId: string) {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
+  if (userId === admin.userId) {
+    return { success: false, error: 'Non puoi eliminare il tuo stesso account.' }
+  }
+
   const { error } = await supabaseAdmin.auth.admin.deleteUser(userId)
 
   if (error) {

@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { supabase } from '../../../../lib/supabaseClient'
+import { terminateAuction } from '../../../actions/auctions'
 import {
     Gavel,
     Users,
@@ -148,6 +149,40 @@ export default function LiveAuctionPage() {
     const [isClosingAuction, setIsClosingAuction] =
         useState(false)
 
+    const [isTerminatingAuction, setIsTerminatingAuction] = useState(false)
+
+    const handleTerminateAuction = async () => {
+        if (isTerminatingAuction) return
+
+        const confirmed = window.confirm(
+            'Vuoi davvero terminare questa asta?\n\nTutti i progressi andranno persi: offerte, giocatori assegnati e transazioni verranno eliminati e i crediti spesi restituiti. Tutti i partecipanti verranno riportati alla dashboard. L’operazione non è reversibile.'
+        )
+        if (!confirmed) return
+
+        setIsTerminatingAuction(true)
+        try {
+            const result = await terminateAuction(String(id))
+
+            if (!result.success) {
+                alert(result.error || 'Impossibile terminare l’asta. Riprova.')
+                return
+            }
+
+            await auctionChannelRef.current?.send({
+                type: 'broadcast',
+                event: 'auction_terminated',
+                payload: {}
+            })
+
+            router.push('/')
+        } catch (err) {
+            console.error('Errore terminazione asta:', err)
+            alert('Impossibile terminare l’asta. Riprova.')
+        } finally {
+            setIsTerminatingAuction(false)
+        }
+    }
+
     const [isCongratulationModalOpen, setIsCongratulationModalOpen] =
         useState(false)
 
@@ -158,6 +193,35 @@ export default function LiveAuctionPage() {
     const finalizingRef = useRef(false)
     const initSequenceRef = useRef(0)
     const isPlacingBidRef = useRef(false)
+    const [assignedOwners, setAssignedOwners] = useState<Record<string, string>>({})
+
+    // Demo auctions use separate tables and a virtual budget: real rosters and budgets are never touched
+    const isDemoRef = useRef(false)
+    const isDemo = !!auction?.is_demo
+    const rosterTable = () => (isDemoRef.current ? 'demo_team_players' : 'league_team_players')
+    const transactionsTable = () =>
+        isDemoRef.current ? 'demo_auction_transactions' : 'auction_transactions'
+
+    const withDemoBudgets = async <T extends { id: string; budget?: number | null }>(
+        teams: T[]
+    ): Promise<T[]> => {
+        if (!isDemoRef.current || teams.length === 0) return teams
+
+        const { data } = await supabase
+            .from('demo_team_players')
+            .select('team_id, price')
+            .eq('auction_id', id)
+
+        const spentByTeam: Record<string, number> = {}
+        ; (data || []).forEach((row: any) => {
+            spentByTeam[row.team_id] = (spentByTeam[row.team_id] || 0) + (row.price || 0)
+        })
+
+        return teams.map((team) => ({
+            ...team,
+            budget: Math.max(0, (team.budget || 0) - (spentByTeam[team.id] || 0))
+        }))
+    }
     const lastSeenBidRef = useRef<{ nominationId: number | null; bidId: number | null }>({
         nominationId: null,
         bidId: null
@@ -216,11 +280,27 @@ export default function LiveAuctionPage() {
         )
     }
 
+    // Real auctions exclude players owned by any team (also from previous auctions or manual assignments);
+    // demo auctions only exclude players already bought within the demo itself
+    const fetchAssignedPlayerIds = async (): Promise<Map<number | string, string>> => {
+        let query = supabase.from(rosterTable()).select('player_id, team_id')
+        if (isDemoRef.current) query = query.eq('auction_id', id)
+
+        const { data, error } = await query
+        if (error) throw error
+
+        const ownerByPlayer = new Map<number | string, string>()
+        ; (data || []).forEach((row: any) => {
+            if (row.player_id) ownerByPlayer.set(row.player_id, row.team_id)
+        })
+        return ownerByPlayer
+    }
+
     const checkGkSlotOffer = async (player: any) => {
         if (!myTeamId || !player?.realTeam) return
 
         const { data: myRosterRows, error: myRosterError } = await supabase
-            .from('league_team_players')
+            .from(rosterTable())
             .select('player_id, role')
             .eq('auction_id', id)
             .eq('team_id', myTeamId)
@@ -239,22 +319,13 @@ export default function LiveAuctionPage() {
 
         if (freeSlots <= 0) return
 
-        const { data: allAssignedRows, error: allAssignedError } =
-            await supabase
-                .from('league_team_players')
-                .select('player_id')
-                .eq('auction_id', id)
-
-        if (allAssignedError) {
+        let assignedPlayerIds: Map<number | string, string>
+        try {
+            assignedPlayerIds = await fetchAssignedPlayerIds()
+        } catch (allAssignedError) {
             console.error('Errore recupero giocatori assegnati:', allAssignedError)
             return
         }
-
-        const assignedPlayerIds = new Set(
-            (allAssignedRows || [])
-                .map((r: any) => r.player_id)
-                .filter(Boolean)
-        )
 
         const { data: teamGKs, error: teamGKsError } = await supabase
             .from('players')
@@ -283,7 +354,7 @@ export default function LiveAuctionPage() {
 
     const checkAndAdvanceRoleIfComplete = async (completedRole: string) => {
         const { data: roleRows, error: roleRowsError } = await supabase
-            .from('league_team_players')
+            .from(rosterTable())
             .select('team_id')
             .eq('auction_id', id)
             .eq('role', completedRole)
@@ -367,7 +438,7 @@ export default function LiveAuctionPage() {
 
         try {
             const { error: txError } = await supabase
-                .from('auction_transactions')
+                .from(transactionsTable())
                 .insert({
                     auction_id: id,
                     team_id: myTeamId,
@@ -380,7 +451,7 @@ export default function LiveAuctionPage() {
             if (txError) throw txError
 
             const { error: insertError } = await supabase
-                .from('league_team_players')
+                .from(rosterTable())
                 .insert({
                     auction_id: id,
                     team_id: myTeamId,
@@ -394,7 +465,7 @@ export default function LiveAuctionPage() {
 
             const targetTeam = teamsData.find((t) => t.id === myTeamId)
 
-            if (targetTeam) {
+            if (targetTeam && !isDemoRef.current) {
                 const newBudget = Math.max(
                     0,
                     (targetTeam.budget || 0) - 1
@@ -494,7 +565,7 @@ export default function LiveAuctionPage() {
             return []
         }
 
-        const orderedTeams =
+        const baseTeams =
             teamIds
                 .map((teamId: string) =>
                     (teams || []).find(
@@ -503,6 +574,8 @@ export default function LiveAuctionPage() {
                     )
                 )
                 .filter(Boolean)
+
+        const orderedTeams = await withDemoBudgets(baseTeams as any[])
 
         setTeamsData(orderedTeams)
         return orderedTeams
@@ -537,11 +610,12 @@ export default function LiveAuctionPage() {
         }
 
         if (data) {
-            setMyBudget(data.budget || 0)
+            const [adjusted] = await withDemoBudgets([data])
+            setMyBudget(adjusted.budget || 0)
             setTeamsData((prev) =>
                 prev.map((team) =>
                     team.id === data.id
-                        ? { ...team, budget: data.budget }
+                        ? { ...team, budget: adjusted.budget }
                         : team
                 )
             )
@@ -595,7 +669,7 @@ export default function LiveAuctionPage() {
             }
 
             const { data: spentData } = await supabase
-                .from('league_team_players')
+                .from(rosterTable())
                 .select('price')
                 .eq('auction_id', id)
                 .eq('team_id', teamId)
@@ -615,7 +689,7 @@ export default function LiveAuctionPage() {
         if (!teamId) return
 
         const { data, error } = await supabase
-            .from('league_team_players')
+            .from(rosterTable())
             .select('role')
             .eq('auction_id', id)
             .eq('team_id', teamId)
@@ -646,7 +720,7 @@ export default function LiveAuctionPage() {
 
         setLoadingRosterTeamId(teamId)
         const { data, error } = await supabase
-            .from('league_team_players')
+            .from(rosterTable())
             .select('player_id, player_name, role, price')
             .eq('auction_id', id)
             .eq('team_id', teamId)
@@ -839,7 +913,7 @@ export default function LiveAuctionPage() {
         setIsLoadingAuctionStats(true)
         try {
             const { data: transactions, error: txError } = await supabase
-                .from('auction_transactions')
+                .from(transactionsTable())
                 .select('team_id, player_id, player_name, role, price')
                 .eq('auction_id', id)
 
@@ -876,7 +950,7 @@ export default function LiveAuctionPage() {
             const teamNameById: Record<string, string> = {}
             const teamBudgetById: Record<string, number> = {}
 
-            ; (teams || []).forEach((t: any) => {
+            ; (await withDemoBudgets(teams || [])).forEach((t: any) => {
                 teamNameById[t.id] = t.name
                 teamBudgetById[t.id] = t.budget || 0
             })
@@ -1033,7 +1107,7 @@ export default function LiveAuctionPage() {
             const playerRole = playerData?.role
 
             const { data: existingTx } = await supabase
-                .from('auction_transactions')
+                .from(transactionsTable())
                 .select('id')
                 .eq('auction_id', id)
                 .eq('player_id', playerId)
@@ -1041,7 +1115,7 @@ export default function LiveAuctionPage() {
 
             if (!existingTx) {
                 const { error: txError } = await supabase
-                    .from('auction_transactions')
+                    .from(transactionsTable())
                     .insert({
                         auction_id: id,
                         team_id: finalWinningTeamId,
@@ -1054,7 +1128,7 @@ export default function LiveAuctionPage() {
                 if (txError) throw txError
 
                 const { error: playerError } = await supabase
-                    .from('league_team_players')
+                    .from(rosterTable())
                     .insert({
                         auction_id: id,
                         team_id: finalWinningTeamId,
@@ -1090,7 +1164,7 @@ export default function LiveAuctionPage() {
                 }
 
                 const targetTeam = teamsData.find((team) => team.id === finalWinningTeamId)
-                if (targetTeam) {
+                if (targetTeam && !isDemoRef.current) {
                     const newBudget = Math.max(0, (targetTeam.budget || 0) - finalWinningAmount)
                     const { error: budgetError } = await supabase
                         .from('league_teams')
@@ -1107,7 +1181,7 @@ export default function LiveAuctionPage() {
             let nextRequiredRole: string = requiredRole
 
             const { data: roleRows, error: roleRowsError } = await supabase
-                .from('league_team_players')
+                .from(rosterTable())
                 .select('team_id')
                 .eq('auction_id', id)
                 .eq('role', playerRole)
@@ -1284,6 +1358,12 @@ export default function LiveAuctionPage() {
         setIsSubmitting(true)
 
         try {
+            const assignedPlayerIds = await fetchAssignedPlayerIds()
+            if (assignedPlayerIds.has(playerId)) {
+                alert('Questo giocatore è già assegnato a una squadra e non può essere messo all’asta.')
+                return
+            }
+
             const { error } = await supabase.rpc('nominate_player', {
                 p_auction_id: id,
                 p_player_id: playerId
@@ -1391,57 +1471,62 @@ export default function LiveAuctionPage() {
         setIsPlacingBid(true)
 
         try {
-            // Atomic claim: succeeds only if nobody has raised the bid in the meantime
-            const { data: claimedRows, error: nominationError } = await supabase
-                .from('auction_nominations')
-                .update({
-                    current_bid: newAmount,
-                    highest_bidder_team_id: myTeamId
-                })
-                .eq('id', currentNomination.id)
-                .eq('status', 'in_corso')
-                .or(`current_bid.is.null,current_bid.lt.${newAmount}`)
-                .select('id')
+            // The whole bid (lock, cooldown, stale-bid check, budget, writes) is validated and
+            // applied atomically by the database, so simultaneous bids are handled one at a time
+            const { data: result, error: rpcError } = await supabase.rpc('place_bid', {
+                p_nomination_id: currentNomination.id,
+                p_team_id: myTeamId,
+                p_amount: newAmount,
+                p_expected_bid: currentBid,
+                p_cooldown_ms: BID_COOLDOWN_MS
+            })
 
-            if (nominationError) {
-                console.error('Errore aggiornamento nomination:', nominationError)
+            if (rpcError || !result) {
+                console.error('Errore place_bid:', rpcError)
                 alert("Errore durante l'offerta. Riprova.")
                 return
             }
 
-            if (!claimedRows || claimedRows.length === 0) {
-                alert('Un’altra offerta è stata appena registrata. Controlla l’offerta corrente e riprova.')
-                await fetchCurrentNomination()
-                return
+            switch (result.status) {
+                case 'ok': {
+                    const bidRow = result.bid as BidRow
+                    setBids((prev) =>
+                        prev.some((bid) => bid.id === bidRow.id) ? prev : [...prev, bidRow]
+                    )
+                    setCurrentBid(newAmount)
+                    setHighestTeamId(myTeamId)
+                    setCustomBidValue('')
+                    return
+                }
+                case 'cooldown':
+                    setCooldownNow(Date.now())
+                    setCooldownEndsAt(Date.now() + (result.retry_after_ms ?? BID_COOLDOWN_MS))
+                    return
+                case 'outdated':
+                    alert('Un’altra offerta è stata appena registrata. Controlla l’offerta corrente e riprova.')
+                    await fetchCurrentNomination()
+                    return
+                case 'already_leading':
+                    alert('Sei già in vantaggio: non puoi rilanciare contro la tua stessa offerta.')
+                    await fetchCurrentNomination()
+                    return
+                case 'withdrawn':
+                    alert('Ti sei ritirato da questa asta.')
+                    return
+                case 'insufficient_budget':
+                    alert('Non hai abbastanza Crediti (CR) per effettuare questa offerta!')
+                    return
+                case 'too_low':
+                    alert("L'offerta deve essere superiore all'offerta corrente!")
+                    await fetchCurrentNomination()
+                    return
+                case 'closed':
+                    alert('Questa asta è già stata chiusa.')
+                    await fetchCurrentNomination()
+                    return
+                default:
+                    alert("Errore durante l'offerta. Riprova.")
             }
-
-            const { data: bidRow, error: bidInsertError } = await supabase
-                .from('auction_bids')
-                .insert({
-                    auction_id: id,
-                    nomination_id: currentNomination.id,
-                    team_id: myTeamId,
-                    amount: newAmount
-                })
-                .select('id, team_id, amount, created_at')
-                .single()
-
-            if (bidInsertError) {
-                console.error('Errore inserimento offerta:', bidInsertError)
-                alert("Errore durante l'offerta. Riprova.")
-                await fetchCurrentNomination()
-                return
-            }
-
-            if (bidRow) {
-                setBids((prev) =>
-                    prev.some((bid) => bid.id === bidRow.id) ? prev : [...prev, bidRow as BidRow]
-                )
-            }
-
-            setCurrentBid(newAmount)
-            setHighestTeamId(myTeamId)
-            setCustomBidValue('')
         } finally {
             isPlacingBidRef.current = false
             setIsPlacingBid(false)
@@ -1495,6 +1580,7 @@ export default function LiveAuctionPage() {
             }
 
             setAuction(auctionData)
+            isDemoRef.current = !!auctionData.is_demo
 
             if (auctionData.status === 'conclusa') {
                 setIsAuctionEnded(true)
@@ -1519,7 +1605,8 @@ export default function LiveAuctionPage() {
             if (teamData && isMounted) {
                 setMyTeamId(teamData.id)
                 myTeamIdRef.current = teamData.id
-                setMyBudget(teamData.budget || 0)
+                const [adjustedTeam] = await withDemoBudgets([teamData])
+                setMyBudget(adjustedTeam.budget || 0)
 
                 await fetchRoleBudgetInfo(teamData.id, initialRole)
                 await fetchMyRoleCounts(teamData.id)
@@ -1556,7 +1643,12 @@ export default function LiveAuctionPage() {
                     'postgres_changes',
                     { event: '*', schema: 'public', table: 'auctions', filter: `id=eq.${id}` },
                     async (payload: any) => {
-                        if (!payload.new || !isMounted) return
+                        if (!isMounted) return
+                        if (payload.eventType === 'DELETE') {
+                            router.push('/')
+                            return
+                        }
+                        if (!payload.new) return
                         const previousTurn = currentTurnTeamId
                         const newTurn = payload.new.current_turn_team_id || null
 
@@ -1667,7 +1759,7 @@ export default function LiveAuctionPage() {
                     'postgres_changes',
                     { event: '*', schema: 'public', table: 'league_teams' },
                     async (payload: any) => {
-                        if (!isMounted) return
+                        if (!isMounted || isDemoRef.current) return
                         if (payload.new) {
                             setTeamsData((prev) => {
                                 const exists = prev.some((team) => team.id === payload.new.id)
@@ -1684,6 +1776,14 @@ export default function LiveAuctionPage() {
                                 await fetchRoleBudgetInfo(payload.new.id, requiredRole)
                             }
                         }
+                    }
+                )
+                .on(
+                    'broadcast',
+                    { event: 'auction_terminated' },
+                    () => {
+                        if (!isMounted) return
+                        router.push('/')
                     }
                 )
                 .on(
@@ -1730,14 +1830,30 @@ export default function LiveAuctionPage() {
 
             await loadUserTargets()
 
-            const { data: assignedData } = await supabase
-                .from('league_team_players')
-                .select('player_id')
-                .eq('auction_id', id)
+            let assignedPlayerIds: Map<number | string, string>
+            try {
+                assignedPlayerIds = await fetchAssignedPlayerIds()
+            } catch (assignedError) {
+                console.error('Errore recupero giocatori assegnati:', assignedError)
+                return
+            }
 
-            const assignedPlayerIds = new Set(
-                assignedData?.map((item: any) => item.player_id).filter(Boolean) || []
-            )
+            const ownerIds = Array.from(new Set(assignedPlayerIds.values()))
+            const ownerNameById: Record<string, string> = {}
+            if (ownerIds.length > 0) {
+                const { data: ownerTeams } = await supabase
+                    .from('league_teams')
+                    .select('id, name')
+                    .in('id', ownerIds)
+                    ; (ownerTeams || []).forEach((t: any) => {
+                        ownerNameById[t.id] = t.name
+                    })
+            }
+            const ownersByPlayer: Record<string, string> = {}
+            assignedPlayerIds.forEach((teamId, playerId) => {
+                ownersByPlayer[String(playerId)] = ownerNameById[teamId] || 'un’altra squadra'
+            })
+            setAssignedOwners(ownersByPlayer)
 
             let query = supabase
                 .from('players')
@@ -1752,9 +1868,7 @@ export default function LiveAuctionPage() {
             const { data, error } = await query
 
             if (!error && data) {
-                const unassignedPlayers = data.filter(
-                    (p: any) => !assignedPlayerIds.has(p.id)
-                )
+                const unassignedPlayers = data
 
                 const uniqueTeams = Array.from(
                     new Set(unassignedPlayers.map((p: any) => p.team).filter(Boolean))
@@ -2011,9 +2125,24 @@ export default function LiveAuctionPage() {
                 <h1 className="text-lg font-black uppercase flex items-center gap-2">
                     <Gavel className="w-5 h-5 text-primary" />
                     Asta Live
+                    {isDemo && (
+                        <span className="px-2 py-0.5 rounded-md bg-info/15 text-info border border-info/30 text-[10px] font-black tracking-wider">
+                            DEMO · nessun budget o giocatore verrà modificato
+                        </span>
+                    )}
                 </h1>
 
                 <div className="flex items-center gap-2">
+                    {isAdmin && (
+                        <button
+                            onClick={handleTerminateAuction}
+                            disabled={isTerminatingAuction}
+                            className="px-3 py-1 bg-danger/15 hover:bg-danger/25 disabled:opacity-50 border border-danger/40 text-danger-hover rounded-lg text-xs font-black uppercase transition"
+                        >
+                            {isTerminatingAuction ? 'Terminazione...' : 'Termina asta'}
+                        </button>
+                    )}
+
                     {myRoleBudget !== null && (
                         <div
                             className={`px-3 py-1 rounded-lg text-xs font-black uppercase flex items-center gap-1.5 transition-all ${isRoleBudgetExceeded
@@ -2529,10 +2658,11 @@ export default function LiveAuctionPage() {
                                 ) : (
                                     availablePlayers.map((player) => {
                                         const isTarget = targetPlayerIds.has(player.id)
+                                        const owner = assignedOwners[String(player.id)]
                                         return (
                                             <div
                                                 key={player.id}
-                                                className="flex items-center justify-between p-3 rounded-xl bg-surface-elevated/60 border border-border/60 hover:border-primary/50 transition"
+                                                className={`flex items-center justify-between p-3 rounded-xl bg-surface-elevated/60 border border-border/60 transition ${owner ? 'opacity-55' : 'hover:border-primary/50'}`}
                                             >
                                                 <div className="flex items-center gap-3">
                                                     <div>
@@ -2549,11 +2679,11 @@ export default function LiveAuctionPage() {
                                                 </div>
 
                                                 <button
-                                                    disabled={isSubmitting}
+                                                    disabled={isSubmitting || !!owner}
                                                     onClick={() => handleNominatePlayer(player.id, player.role)}
-                                                    className="px-4 py-2 bg-primary hover:bg-primary-hover disabled:opacity-50 text-white rounded-lg font-black text-xs uppercase transition"
+                                                    className="px-4 py-2 bg-primary hover:bg-primary-hover disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg font-black text-xs uppercase transition"
                                                 >
-                                                    Chiama
+                                                    {owner ? `Assegnato a ${owner}` : 'Chiama'}
                                                 </button>
                                             </div>
                                         )

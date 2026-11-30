@@ -136,7 +136,7 @@ export default function ObiettiviPage() {
       // Caricamento Rosa della squadra dell'utente per il menu a tendina "chi sostituirebbe"
       const { data: teamData } = await supabase
         .from('league_teams')
-        .select('id, name')
+        .select('id, name, budget')
         .eq('user_id', currentUser.id)
         .maybeSingle()
 
@@ -194,7 +194,11 @@ export default function ObiettiviPage() {
         .eq('team_id', teamData?.id)
 
       const totalSpent = boughtPlayers?.reduce((acc, player) => acc + (player.price || 0), 0) ?? 0
-      setRemainingBudget(Math.max(initialBudget - totalSpent, 0))
+      setRemainingBudget(
+        typeof teamData?.budget === 'number'
+          ? teamData.budget
+          : Math.max(initialBudget - totalSpent, 0)
+      )
 
       setLoading(false)
     }

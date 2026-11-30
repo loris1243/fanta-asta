@@ -28,6 +28,7 @@ import {
 } from '../../../app/actions/auth'
 
 import DashboardSidebar from '../../../components/DashboardSidebar'
+import { startNewSeason } from '../../../app/actions/admin'
 
 interface CurrentUser {
   id: string
@@ -50,6 +51,12 @@ export default function AdminSettingsPage() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [resetting, setResetting] = useState(false)
+
+  const [isSeasonModalOpen, setIsSeasonModalOpen] = useState(false)
+  const [newLeagueName, setNewLeagueName] = useState('')
+  const [startingSeason, setStartingSeason] = useState(false)
+  const [seasonLog, setSeasonLog] =
+    useState<{ dryRun: boolean; lines: string[] } | null>(null)
 
   const [currentUser, setCurrentUser] =
     useState<CurrentUser | null>(null)
@@ -169,6 +176,53 @@ export default function AdminSettingsPage() {
       })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleStartNewSeason = async () => {
+    const name = newLeagueName.trim()
+    if (!name) return
+
+    const confirmed = window.confirm(
+      `ATTENZIONE: verranno eliminati rose, aste, giocatori e squadre della lega e il nome diventerà "${name}". Tutti i dati andranno persi. Vuoi procedere?`
+    )
+    if (!confirmed) return
+
+    setStartingSeason(true)
+    setMessage(null)
+
+    try {
+      const res = await startNewSeason(name)
+
+      console.log(res.log.join('\n'))
+
+      if (!res.success) {
+        setMessage({
+          type: 'error',
+          text: res.error || 'Errore durante la creazione della nuova stagione.',
+        })
+        setIsSeasonModalOpen(false)
+        return
+      }
+
+      setSeasonLog({ dryRun: res.dryRun, lines: res.log })
+
+      if (!res.dryRun) {
+        setSettings((prev) => ({ ...prev, league_name: name }))
+        setMessage({
+          type: 'success',
+          text: 'Nuova stagione creata con successo.',
+        })
+      }
+    } catch (error: any) {
+      console.error('Errore nuova stagione:', error)
+      setMessage({
+        type: 'error',
+        text: error?.message || 'Errore durante la creazione della nuova stagione.',
+      })
+      setIsSeasonModalOpen(false)
+    } finally {
+      setStartingSeason(false)
     }
   }
 
@@ -699,8 +753,146 @@ export default function AdminSettingsPage() {
                   )}
                 </button>
               </div>
+
+              <div className="mt-5 pt-5 border-t border-danger/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <p className="text-xs font-bold text-muted">
+                    Nuova stagione
+                  </p>
+
+                  <p className="text-[11px] text-muted-2 mt-0.5">
+                    Elimina rose, aste, giocatori e squadre della lega
+                    e imposta un nuovo nome. In locale registra solo le
+                    operazioni, senza toccare il database.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={startingSeason}
+                  onClick={() => {
+                    setNewLeagueName('')
+                    setSeasonLog(null)
+                    setIsSeasonModalOpen(true)
+                  }}
+                  className="
+                    inline-flex
+                    items-center
+                    justify-center
+                    gap-2
+                    px-4
+                    h-10
+                    bg-danger
+                    hover:bg-danger-hover
+                    disabled:opacity-50
+                    disabled:cursor-not-allowed
+                    text-white
+                    text-xs
+                    font-bold
+                    rounded-xl
+                    transition-all
+                    shadow-md
+                    shadow-danger/10
+                    active:scale-[0.98]
+                    shrink-0
+                  "
+                >
+                  <Trophy className="w-4 h-4" />
+                  Nuova stagione
+                </button>
+              </div>
             </div>
           </section>
+
+          {isSeasonModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+              <div className="w-full max-w-lg bg-surface border border-danger/30 rounded-2xl shadow-2xl p-6 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-danger/10 border border-danger/20 flex items-center justify-center">
+                    <AlertTriangle className="w-5 h-5 text-danger" />
+                  </div>
+                  <h2 className="text-lg font-black uppercase text-white">
+                    Nuova stagione
+                  </h2>
+                </div>
+
+                {!seasonLog ? (
+                  <>
+                    <p className="text-sm text-muted leading-relaxed">
+                      Verranno eliminati tutti i giocatori assegnati, il listone, le aste,
+                      gli obiettivi e le squadre della lega. Le squadre reali (Serie A)
+                      e gli utenti restano.
+                      L&apos;operazione non è reversibile.
+                    </p>
+
+                    <div>
+                      <label
+                        htmlFor="new-league-name"
+                        className="block text-[10px] font-black uppercase tracking-wider text-muted-2 mb-1.5"
+                      >
+                        Nome della nuova lega
+                      </label>
+                      <input
+                        id="new-league-name"
+                        type="text"
+                        autoFocus
+                        value={newLeagueName}
+                        onChange={(e) => setNewLeagueName(e.target.value)}
+                        placeholder={settings.league_name || 'Nome lega'}
+                        className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-primary"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={startingSeason}
+                        onClick={() => setIsSeasonModalOpen(false)}
+                        className="px-4 h-10 rounded-xl bg-surface-elevated hover:bg-surface-hover text-xs font-bold text-muted transition"
+                      >
+                        Annulla
+                      </button>
+                      <button
+                        type="button"
+                        disabled={startingSeason || !newLeagueName.trim()}
+                        onClick={handleStartNewSeason}
+                        className="inline-flex items-center gap-2 px-4 h-10 rounded-xl bg-danger hover:bg-danger-hover disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition"
+                      >
+                        {startingSeason ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            In corso...
+                          </>
+                        ) : (
+                          'Avvia nuova stagione'
+                        )}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm text-muted">
+                      {seasonLog.dryRun
+                        ? 'Ambiente locale: nessuna modifica al database. Operazioni registrate:'
+                        : 'Operazioni eseguite:'}
+                    </p>
+                    <pre className="max-h-64 overflow-auto bg-background border border-border rounded-xl p-3 text-[11px] text-muted whitespace-pre-wrap">
+                      {seasonLog.lines.join('\n')}
+                    </pre>
+                    <div className="flex justify-end pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsSeasonModalOpen(false)}
+                        className="px-4 h-10 rounded-xl bg-primary hover:bg-primary-hover text-white text-xs font-bold transition"
+                      >
+                        Chiudi
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
 
         </div>
       </main>

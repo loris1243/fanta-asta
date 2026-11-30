@@ -1,7 +1,14 @@
 'use server'
 
 import { supabase } from '../../lib/supabaseClient' // Mantieni il tuo percorso corretto di supabase
+import { createClient } from '@supabase/supabase-js'
+import { requireAdmin } from '../../lib/requireAdmin'
 import { revalidatePath } from 'next/cache'
+
+const supabaseAdmin = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY!
+)
 
 export type LeagueSettings = {
   league_name?: string
@@ -14,6 +21,12 @@ export type LeagueSettings = {
 }
 
 export async function resetLeagueAction() {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
+  // Operazione riservata agli admin, eseguita con i permessi di servizio
+  const supabase = supabaseAdmin
+
   try {
     // 1. Leggi il budget iniziale dalle impostazioni
     const { data: settings, error: settingsError } = await supabase
@@ -77,7 +90,10 @@ export async function getLeagueSettings(): Promise<LeagueSettings> {
 
 // 2. Funzione per aggiornare le impostazioni nel DB (incluso il nome lega)
 export async function updateLeagueSettings(formData: FormData) {
-  const supabaseClient = supabase
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
+  const supabaseClient = supabaseAdmin
 
   const league_name = formData.get('league_name') as string
   const max_participants = parseInt(formData.get('max_participants') as string)

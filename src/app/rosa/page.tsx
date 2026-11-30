@@ -174,7 +174,7 @@ export default function RosaPage() {
           error: teamError,
         } = await supabase
           .from('league_teams')
-          .select('id')
+          .select('id, budget')
           .eq(
             'user_id',
             currentUser.id
@@ -335,9 +335,13 @@ export default function RosaPage() {
             0
           )
 
-        setBudget(
-          initialBudget - spent
-        )
+        const residualBudget =
+          typeof leagueTeam.budget === 'number'
+            ? leagueTeam.budget
+            : initialBudget - spent
+
+        setBudget(residualBudget)
+        setRemainingBudget(residualBudget)
 
         setLoading(false)
       } catch (error) {

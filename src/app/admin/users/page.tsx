@@ -9,13 +9,16 @@ import {
   AlertCircle,
   AlertTriangle,
   Loader2,
-  Users
+  Users,
+  UserX,
+  UserCheck
 } from 'lucide-react'
 
 import {
   getUsers,
   createUser,
   deleteUser,
+  setUserDisabled,
 } from '../../../app/actions/users'
 
 import {
@@ -34,6 +37,7 @@ interface AdminUser {
   username: string
   role: string
   budget: number
+  is_disabled?: boolean
 }
 
 interface CurrentUser {
@@ -66,6 +70,9 @@ export default function AdminUsersPage() {
     useState(false)
 
   const [deletingId, setDeletingId] =
+    useState<string | null>(null)
+
+  const [togglingId, setTogglingId] =
     useState<string | null>(null)
 
   const [message, setMessage] =
@@ -246,9 +253,64 @@ export default function AdminUsersPage() {
     }
   }
 
+  const handleToggleDisabled = async (
+    user: AdminUser
+  ) => {
+    const disabling = !user.is_disabled
+
+    const confirmed = window.confirm(
+      disabling
+        ? `Vuoi disabilitare "${user.username}"? Non potrà più accedere e non verrà conteggiato tra i partecipanti.`
+        : `Vuoi riabilitare "${user.username}"?`
+    )
+
+    if (!confirmed) return
+
+    setTogglingId(user.id)
+    setMessage(null)
+
+    try {
+      const result = await setUserDisabled(user.id, disabling)
+
+      if (!result.success) {
+        throw new Error(
+          result.error ||
+          'Impossibile aggiornare lo stato del partecipante.'
+        )
+      }
+
+      await loadData()
+
+      setMessage({
+        type: 'success',
+        text: disabling
+          ? `Partecipante "${user.username}" disabilitato.`
+          : `Partecipante "${user.username}" riabilitato.`,
+      })
+    } catch (error: any) {
+      console.error(
+        'Errore aggiornamento stato partecipante:',
+        error
+      )
+
+      setMessage({
+        type: 'error',
+        text:
+          error?.message ||
+          'Errore durante l’aggiornamento del partecipante.',
+      })
+    } finally {
+      setTogglingId(null)
+    }
+  }
+
+  const activeUsersCount = users.filter(
+    (u) => !u.is_disabled
+  ).length
+
   const isLimitReached =
     maxUsers !== null &&
-    users.length >= maxUsers
+    activeUsersCount >= maxUsers
 
   if (loading) {
     return (
@@ -350,7 +412,7 @@ export default function AdminUsersPage() {
                         : 'text-success'
                     }
                   >
-                    {users.length}
+                    {activeUsersCount}
                   </span>
 
                   <span className="text-muted-2">
@@ -629,10 +691,13 @@ export default function AdminUsersPage() {
                   </h2>
 
                   <p className="text-xs text-muted mt-0.5">
-                    {users.length}{' '}
-                    {users.length === 1
+                    {activeUsersCount}{' '}
+                    {activeUsersCount === 1
                       ? 'partecipante'
                       : 'partecipanti'}
+                    {users.length > activeUsersCount && (
+                      <> · {users.length - activeUsersCount} disabilitati</>
+                    )}
                   </p>
                 </div>
               </div>
@@ -730,6 +795,22 @@ export default function AdminUsersPage() {
                                 Tu
                               </span>
                             )}
+
+                            {u.is_disabled && (
+                              <span className="
+                                text-[9px]
+                                bg-danger/10
+                                text-danger-hover
+                                border border-danger/30
+                                px-2 py-0.5
+                                rounded-md
+                                font-black
+                                uppercase
+                                tracking-wider
+                              ">
+                                Disabilitato
+                              </span>
+                            )}
                           </div>
 
                           <p className="text-[11px] text-muted-2 mt-0.5">
@@ -750,6 +831,49 @@ export default function AdminUsersPage() {
                             {u.budget} FM
                           </p>
                         </div>
+
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            disabled={
+                              togglingId === u.id ||
+                              (!!u.is_disabled && isLimitReached)
+                            }
+                            onClick={() =>
+                              handleToggleDisabled(u)
+                            }
+                            title={
+                              u.is_disabled
+                                ? isLimitReached
+                                  ? 'Numero massimo di partecipanti raggiunto'
+                                  : `Riabilita ${u.username}`
+                                : `Disabilita ${u.username}`
+                            }
+                            className="
+                              w-9 h-9
+                              rounded-xl
+                              flex items-center
+                              justify-center
+                              text-muted-2
+                              hover:text-accent
+                              hover:bg-accent/10
+                              border
+                              border-transparent
+                              hover:border-accent/20
+                              transition-all
+                              disabled:opacity-50
+                              disabled:cursor-not-allowed
+                            "
+                          >
+                            {togglingId === u.id ? (
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                            ) : u.is_disabled ? (
+                              <UserCheck className="w-4 h-4" />
+                            ) : (
+                              <UserX className="w-4 h-4" />
+                            )}
+                          </button>
+                        )}
 
                         {!isSelf && (
                           <button

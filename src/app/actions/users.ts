@@ -1,6 +1,7 @@
 'use server'
 
 import { createServerSupabaseClient } from '../../lib/supabaseServer'
+import { requireAdmin } from '../../lib/requireAdmin'
 import { createClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
 
@@ -29,6 +30,9 @@ export async function getUsers() {
 
 // 2. Crea un nuovo utente/partecipante SENZA INVIO EMAIL
 export async function createUser(formData: FormData) {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
   const username = formData.get('username') as string
   let password = formData.get('password') as string
   const role = (formData.get('role') as string) || 'user'
@@ -78,8 +82,61 @@ export async function createUser(formData: FormData) {
   return { success: true }
 }
 
+// 4. Disabilita / riabilita un utente: non può più accedere e non conta nel numero di partecipanti
+export async function setUserDisabled(userId: string, disabled: boolean) {
+  const supabase = await createServerSupabaseClient()
+
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { success: false, error: 'Non autorizzato' }
+
+  const { data: caller } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single()
+
+  if (caller?.role !== 'admin') {
+    return { success: false, error: 'Solo gli admin possono disabilitare un utente.' }
+  }
+
+  if (disabled && userId === user.id) {
+    return { success: false, error: 'Non puoi disabilitare il tuo stesso account.' }
+  }
+
+  // Il ban in Auth impedisce login e rinnovo della sessione
+  const { error: banError } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+    ban_duration: disabled ? '876000h' : 'none',
+  })
+
+  if (banError) {
+    return { success: false, error: banError.message }
+  }
+
+  const { error: profileError } = await supabaseAdmin
+    .from('profiles')
+    .update({ is_disabled: disabled })
+    .eq('id', userId)
+
+  if (profileError) {
+    await supabaseAdmin.auth.admin.updateUserById(userId, {
+      ban_duration: disabled ? 'none' : '876000h',
+    })
+    return { success: false, error: profileError.message }
+  }
+
+  revalidatePath('/admin/users')
+  return { success: true }
+}
+
 // 3. Elimina un utente
 export async function deleteUser(userId: string) {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
+  if (userId === admin.userId) {
+    return { success: false, error: 'Non puoi eliminare il tuo stesso account.' }
+  }
+
   // Eliminiamo l'utente anche da Auth con le API Admin
   const { error: authDeleteError } = await supabaseAdmin.auth.admin.deleteUser(userId)
 
