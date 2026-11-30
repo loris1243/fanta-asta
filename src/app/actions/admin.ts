@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient } from '@supabase/supabase-js'
+import { createServerSupabaseClient } from '../../lib/supabaseServer'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -12,6 +13,42 @@ export type UserProfile = {
   username: string
   role: 'admin' | 'user'
   created_at: string
+}
+
+export async function updateTeamBudget(teamId: string, newBudget: number) {
+  try {
+    if (!Number.isInteger(newBudget) || newBudget < 0) {
+      return { success: false, error: 'Il budget deve essere un numero intero non negativo.' }
+    }
+
+    const supabase = await createServerSupabaseClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return { success: false, error: 'Non autorizzato' }
+
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single()
+
+    if (profile?.role !== 'admin') {
+      return { success: false, error: 'Solo gli admin possono modificare il budget.' }
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('league_teams')
+      .update({ budget: newBudget })
+      .eq('id', teamId)
+      .select('id')
+
+    if (error) return { success: false, error: error.message }
+    if (!data || data.length === 0) return { success: false, error: 'Squadra non trovata.' }
+
+    return { success: true }
+  } catch (err: any) {
+    console.error('Errore durante l\'aggiornamento del budget:', err)
+    return { success: false, error: err.message || 'Errore imprevisto.' }
+  }
 }
 
 export async function swapPlayerTeam(leagueTeamPlayerId: string, targetTeamId: string) {

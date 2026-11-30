@@ -11,16 +11,22 @@ import {
   Trophy,
   Building2,
   UserRound,
+  Pencil,
+  Check,
+  X,
+  Wallet,
 } from 'lucide-react'
 
 import { supabase } from '../../../../lib/supabaseClient'
 import DashboardSidebar from '../../../../components/DashboardSidebar'
+import { updateTeamBudget } from '../../../actions/admin'
 
 interface LeagueTeam {
   id: string
   name: string
   logo_url: string
   user_id?: string
+  budget?: number | null
   profiles?: {
     username: string
   } | {
@@ -42,6 +48,12 @@ export default function LeagueTeamsPage() {
 
   const [loading, setLoading] = useState(true)
   const [deletingId, setDeletingId] =
+    useState<string | null>(null)
+
+  const [editingBudgetId, setEditingBudgetId] =
+    useState<string | null>(null)
+  const [budgetInput, setBudgetInput] = useState('')
+  const [savingBudgetId, setSavingBudgetId] =
     useState<string | null>(null)
 
   const [isSidebarOpen, setIsSidebarOpen] =
@@ -97,6 +109,7 @@ export default function LeagueTeamsPage() {
         name,
         logo_url,
         user_id,
+        budget,
         profiles (
           username
         )
@@ -147,6 +160,50 @@ export default function LeagueTeamsPage() {
       team.profiles.username ||
       'Nessun proprietario'
     )
+  }
+
+  const startEditBudget = (team: LeagueTeam) => {
+    setEditingBudgetId(team.id)
+    setBudgetInput(String(team.budget ?? 0))
+    setMessage(null)
+  }
+
+  const handleSaveBudget = async (team: LeagueTeam) => {
+    const value = Number(budgetInput)
+
+    if (budgetInput.trim() === '' || !Number.isInteger(value) || value < 0) {
+      setMessage({
+        type: 'error',
+        text: 'Inserisci un budget intero non negativo.',
+      })
+      return
+    }
+
+    setSavingBudgetId(team.id)
+    setMessage(null)
+
+    const result = await updateTeamBudget(team.id, value)
+
+    if (!result.success) {
+      setMessage({
+        type: 'error',
+        text: result.error || 'Errore durante l\'aggiornamento del budget.',
+      })
+      setSavingBudgetId(null)
+      return
+    }
+
+    setTeams((prev) =>
+      prev.map((item) =>
+        item.id === team.id ? { ...item, budget: value } : item
+      )
+    )
+    setMessage({
+      type: 'success',
+      text: `Budget di "${team.name}" aggiornato a ${value} CR.`,
+    })
+    setEditingBudgetId(null)
+    setSavingBudgetId(null)
   }
 
   const handleDelete = async (
@@ -462,6 +519,67 @@ export default function LeagueTeamsPage() {
                             <p className="text-[10px] text-muted uppercase tracking-wider font-semibold truncate">
                               {owner}
                             </p>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 mt-1.5">
+                            <Wallet className="w-3 h-3 text-muted-2 shrink-0" />
+
+                            {editingBudgetId === team.id ? (
+                              <>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  autoFocus
+                                  value={budgetInput}
+                                  disabled={savingBudgetId === team.id}
+                                  onChange={(e) =>
+                                    setBudgetInput(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') handleSaveBudget(team)
+                                    if (e.key === 'Escape') setEditingBudgetId(null)
+                                  }}
+                                  className="w-20 bg-background border border-border rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-primary"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={savingBudgetId === team.id}
+                                  onClick={() => handleSaveBudget(team)}
+                                  title="Salva budget"
+                                  className="w-6 h-6 rounded-lg flex items-center justify-center text-success hover:bg-success/10 disabled:opacity-50"
+                                >
+                                  {savingBudgetId === team.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingBudgetId === team.id}
+                                  onClick={() => setEditingBudgetId(null)}
+                                  title="Annulla"
+                                  className="w-6 h-6 rounded-lg flex items-center justify-center text-muted-2 hover:bg-surface-hover disabled:opacity-50"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <p className="text-[10px] text-muted uppercase tracking-wider font-semibold">
+                                  Budget residuo: {team.budget ?? 0} CR
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditBudget(team)}
+                                  title={`Modifica budget di ${team.name}`}
+                                  className="w-6 h-6 rounded-lg flex items-center justify-center text-muted-2 hover:text-primary hover:bg-primary/10"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
