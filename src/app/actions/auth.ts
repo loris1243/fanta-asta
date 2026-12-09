@@ -22,11 +22,17 @@ export async function loginWithUsername(username: string, password: string) {
   })
 
   if (error) {
-    console.error('Errore Login Supabase:', error.message)
-    if (error.message.toLowerCase().includes('banned')) {
+    console.error('Errore Login Supabase:', {
+      name: error.name,
+      message: error.message,
+      status: error.status,
+      code: error.code,
+    })
+    if (error.message?.toLowerCase().includes('banned')) {
       return { success: false, error: 'Account disabilitato. Contatta un amministratore.' }
     }
-    return { success: false, error: `Errore Supabase: ${error.message}` }
+    const detail = error.message || error.code || error.name || 'errore sconosciuto'
+    return { success: false, error: `Errore Supabase: ${detail}` }
   }
 
   return { success: true, user: data.user }
