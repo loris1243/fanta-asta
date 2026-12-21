@@ -622,6 +622,24 @@ export async function importTeamRoster(
     }
   } catch (error) {
     console.error('Errore durante l’importazione della rosa:', error)
+    if (error !== null && typeof error === 'object' && 'message' in error) {
+      const message =
+        typeof error.message === 'string' ? error.message : ''
+      const details =
+        'details' in error && typeof error.details === 'string'
+          ? error.details
+          : ''
+      const hint =
+        'hint' in error && typeof error.hint === 'string'
+          ? error.hint
+          : ''
+      const errorText = [message, details, hint && `Suggerimento: ${hint}`]
+        .filter(Boolean)
+        .join(' ')
+
+      if (errorText) return { success: false, error: errorText }
+    }
+
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Errore imprevisto durante l’importazione.',
