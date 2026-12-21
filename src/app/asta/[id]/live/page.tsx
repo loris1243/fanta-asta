@@ -124,6 +124,8 @@ export default function LiveAuctionPage() {
 
     const [targetPlayerIds, setTargetPlayerIds] =
         useState<Set<number>>(new Set())
+    const [targetReplacementNames, setTargetReplacementNames] =
+        useState<Record<number, string>>({})
 
     const [availablePlayers, setAvailablePlayers] =
         useState<any[]>([])
@@ -740,17 +742,73 @@ export default function LiveAuctionPage() {
     }
 
     const loadUserTargets = async () => {
-        const { data: sessionData } = await supabase.auth.getSession()
-        if (!sessionData?.session?.user) return
-
-        const { data: targetsData } = await supabase
-            .from('user_targets')
-            .select('player_id')
-            .eq('user_id', sessionData.session.user.id)
-
-        if (targetsData) {
-            setTargetPlayerIds(new Set(targetsData.map((t: any) => t.player_id)))
+        const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+        if (sessionError) {
+            console.error('Errore recupero sessione per gli obiettivi:', sessionError)
+            return
         }
+
+        const userId = sessionData.session?.user.id
+        if (!userId) {
+            setTargetPlayerIds(new Set())
+            setTargetReplacementNames({})
+            return
+        }
+
+        const { data: targetsData, error: targetsError } = await supabase
+            .from('user_targets')
+            .select('player_id, replacement_player_id')
+            .eq('user_id', userId)
+
+        if (targetsError) {
+            console.error('Errore caricamento obiettivi:', targetsError)
+            return
+        }
+
+        const targets = targetsData || []
+        setTargetPlayerIds(new Set(targets.map((target) => target.player_id)))
+
+        const replacementIds = Array.from(
+            new Set(
+                targets
+                    .map((target) => target.replacement_player_id)
+                    .filter((playerId): playerId is number => playerId !== null)
+            )
+        )
+
+        if (replacementIds.length === 0) {
+            setTargetReplacementNames({})
+            return
+        }
+
+        const { data: replacementPlayers, error: replacementPlayersError } = await supabase
+            .from('players')
+            .select('id, name')
+            .in('id', replacementIds)
+
+        if (replacementPlayersError) {
+            console.error('Errore caricamento giocatori da sostituire:', replacementPlayersError)
+            setTargetReplacementNames({})
+            return
+        }
+
+        const replacementNamesById = new Map(
+            (replacementPlayers || []).map((player) => [player.id, player.name])
+        )
+
+        setTargetReplacementNames(
+            targets.reduce<Record<number, string>>((names, target) => {
+                const replacementName = target.replacement_player_id
+                    ? replacementNamesById.get(target.replacement_player_id)
+                    : undefined
+
+                if (replacementName) {
+                    names[target.player_id] = replacementName
+                }
+
+                return names
+            }, {})
+        )
     }
 
     const fetchBids = async (nominationId: number) => {
@@ -2195,6 +2253,12 @@ export default function LiveAuctionPage() {
                                         {targetPlayerIds.has(currentNomination.players?.id) && (
                                             <span className="px-2.5 py-1 bg-accent/20 border border-accent/40 text-accent text-xs font-extrabold rounded-full uppercase tracking-wider">
                                                 ⭐ Obiettivo
+                                            </span>
+                                        )}
+
+                                        {targetReplacementNames[currentNomination.players?.id] && (
+                                            <span className="px-2.5 py-1 bg-primary/10 border border-primary/20 text-primary text-xs font-bold rounded-full">
+                                                Sostituirebbe: {targetReplacementNames[currentNomination.players.id]}
                                             </span>
                                         )}
 
