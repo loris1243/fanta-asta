@@ -20,6 +20,7 @@ import {
 import { supabase } from '../../../../lib/supabaseClient'
 import DashboardSidebar from '../../../../components/DashboardSidebar'
 import { updateTeamBudget } from '../../../actions/admin'
+import RosterImportButton from './RosterImportButton'
 
 interface LeagueTeam {
   id: string
@@ -204,6 +205,23 @@ export default function LeagueTeamsPage() {
     })
     setEditingBudgetId(null)
     setSavingBudgetId(null)
+  }
+
+  const handleRosterImported = (
+    team: LeagueTeam,
+    result: { inserted: number; totalCost: number; remainingBudget: number }
+  ) => {
+    setTeams((prev) =>
+      prev.map((item) =>
+        item.id === team.id
+          ? { ...item, budget: result.remainingBudget }
+          : item
+      )
+    )
+    setMessage({
+      type: 'success',
+      text: `Importati ${result.inserted} giocatori per "${team.name}". Spesa: ${result.totalCost} FM; budget residuo: ${result.remainingBudget} FM.`,
+    })
   }
 
   const handleDelete = async (
@@ -570,6 +588,13 @@ export default function LeagueTeamsPage() {
                                 <p className="text-[10px] text-muted uppercase tracking-wider font-semibold">
                                   Budget residuo: {team.budget ?? 0} CR
                                 </p>
+                                <RosterImportButton
+                                  teamId={team.id}
+                                  teamName={team.name}
+                                  onImported={(result) =>
+                                    handleRosterImported(team, result)
+                                  }
+                                />
                                 <button
                                   type="button"
                                   onClick={() => startEditBudget(team)}

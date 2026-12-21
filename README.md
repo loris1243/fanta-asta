@@ -5,7 +5,7 @@ Applicazione web per organizzare una lega di fantacalcio: gestione partecipanti 
 ## Funzionalità
 
 - **Utenti:** accesso, consultazione della rosa, listone con filtri, gestione degli obiettivi e partecipazione alle aste.
-- **Amministratori:** gestione dei partecipanti e delle rose, configurazione della lega, importazione Excel del listone, anagrafica delle squadre di Serie A ed esportazione delle rose.
+- **Amministratori:** gestione dei partecipanti e delle rose, importazione CSV delle rose, configurazione della lega, importazione Excel del listone, anagrafica delle squadre di Serie A ed esportazione delle rose.
 - **Aste:** aste live e modalità demo, con rose e transazioni demo separate da quelle reali.
 - **FantaAwards:** gestione e votazione dei premi della lega.
 
@@ -52,8 +52,15 @@ Il repository **non contiene uno script completo per creare da zero lo schema de
 | `db/disable_users.sql` | Aggiunge il campo per disabilitare i partecipanti. |
 | `db/add_players_pgv.sql` | Aggiunge `players.pgv`, le partite giocate a voto importate dal listone. |
 | `db/release_notes.sql` | Crea la tabella e le policy per ricordare le novità già lette da ogni utente. |
+| `db/import_team_roster.sql` | Installa la funzione atomica per sostituire una rosa importata e aggiornare il budget. |
 
 Esegui gli script necessari una sola volta per ogni database (o ambiente). In particolare, applica `db/add_players_pgv.sql` prima di importare un listone che include la colonna `PGv`.
+
+## Importazione rose CSV
+
+Gli amministratori possono avviare l’importazione dal pulsante nella card della squadra in **Squadre Lega**. Il CSV deve essere separato da punto e virgola e contenere le colonne `Ruolo`, `Nome`, `Squadra` e `Costo d'acquisto`. L’importazione sostituisce integralmente la rosa della squadra selezionata e ricalcola il budget residuo dal budget iniziale meno il costo totale importato. I giocatori devono esistere nel listone, non essere duplicati e non appartenere a un’altra squadra.
+
+Prima di usare la funzione, esegui `db/import_team_roster.sql` nel SQL Editor di Supabase.
 
 ## Novità delle release
 

@@ -6,6 +6,7 @@ import { swapPlayersBetweenTeams, releasePlayer } from '../../../app/actions/adm
 import { getCurrentUser, logout } from '../../actions/auth'
 import { ArrowLeftRight, Shield, AlertCircle, CheckCircle2, UserMinus, Search } from 'lucide-react'
 import DashboardSidebar from '../../../components/DashboardSidebar'
+import { calculateReleaseRefund } from '../../../lib/releaseRefund'
 
 interface UserProfile {
   id: string
@@ -22,6 +23,7 @@ type TeamRosterItem = {
     name: string
     team: string
     role: string
+    is_out: boolean
   } | null
 }
 
@@ -128,7 +130,8 @@ export default function GestioneRosePage() {
               id,
               name,
               team,
-              role
+              role,
+              is_out
             )
           `)
           .eq('team_id', team.id)
@@ -219,7 +222,11 @@ export default function GestioneRosePage() {
         console.log("Risposta release:", res)
 
         if (res.success) {
-          setFeedback({ success: releaseActionType === 'refund' ? 'Giocatore svincolato con rimborso!' : 'Giocatore svincolato e rimpiazzato con successo!' })
+          setFeedback({
+            success: releaseActionType === 'refund'
+              ? `Giocatore svincolato. Rimborso: ${res.refundAmount} FM.`
+              : `Giocatore svincolato e rimpiazzato. Rimborso: ${res.refundAmount} FM.`,
+          })
           setSelectedItem(null)
           await fetchData()
         } else {
@@ -300,6 +307,12 @@ export default function GestioneRosePage() {
   )
 
   const replacementPrice = swapReplacementMatchPrice ? (selectedItem?.item.price ?? 1) : 1
+  const refundAmount = selectedItem
+    ? calculateReleaseRefund(
+        selectedItem.item.price,
+        selectedItem.item.players?.is_out ?? false
+      )
+    : 0
 
   const roleOrder: Record<string, number> = {
     'P': 1, 'Portiere': 1, 'portiere': 1,
@@ -509,7 +522,7 @@ export default function GestioneRosePage() {
                               : 'bg-surface-elevated border-border text-muted'
                           }`}
                         >
-                          Solo Rimborso ({selectedItem.item.price} FM)
+                          Solo Rimborso ({refundAmount} FM)
                         </button>
                         <button
                           type="button"
@@ -520,9 +533,14 @@ export default function GestioneRosePage() {
                               : 'bg-surface-elevated border-border text-muted'
                           }`}
                         >
-                          Svincolo + Rimpiazzo ({replacementPrice} FM)
+                          Svincolo + Rimpiazzo (costo {replacementPrice} FM)
                         </button>
                       </div>
+                      {releaseActionType === 'swap' && (
+                        <p className="mt-2 text-[10px] leading-relaxed text-muted-2">
+                          Rimborso per lo svincolo: {refundAmount} FM.
+                        </p>
+                      )}
                     </div>
 
                     {releaseActionType === 'swap' && (

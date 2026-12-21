@@ -5,6 +5,8 @@ import { headers } from 'next/headers'
 import { revalidatePath } from 'next/cache'
 import { createServerSupabaseClient } from '../../lib/supabaseServer'
 import { requireAdmin } from '../../lib/requireAdmin'
+import { calculateReleaseRefund } from '../../lib/releaseRefund'
+import type { RosterCsvRow } from '../../lib/rosterCsv'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -17,6 +19,15 @@ export type UserProfile = {
   role: 'admin' | 'user'
   created_at: string
 }
+
+type TeamRosterImportResult =
+  | {
+      success: true
+      inserted: number
+      totalCost: number
+      remainingBudget: number
+    }
+  | { success: false; error: string }
 
 export async function updateTeamBudget(teamId: string, newBudget: number) {
   try {
@@ -298,18 +309,22 @@ export async function releasePlayer(teamPlayerId: string, actionType: 'refund' |
     // 1. Recupera i dettagli del giocatore attualmente in rosa
     const { data: teamPlayer, error: tpError } = await supabaseAdmin
       .from('league_team_players')
-      .select('id, team_id, price, player_id, players(role)')
+      .select('id, team_id, price, player_id, players(role, is_out)')
       .eq('id', teamPlayerId)
       .single()
 
     if (tpError || !teamPlayer) throw new Error('Giocatore in rosa non trovato.')
 
     const teamId = teamPlayer.team_id
-    const refundedPrice = teamPlayer.price
+    const purchasePrice = teamPlayer.price
 
     // Estrai correttamente il ruolo gestendo il ritorno come array o oggetto di Supabase
     const rawPlayers = teamPlayer.players
     const currentRole = Array.isArray(rawPlayers) ? rawPlayers[0]?.role : (rawPlayers as any)?.role
+    const isOut = Array.isArray(rawPlayers)
+      ? rawPlayers[0]?.is_out === true
+      : (rawPlayers as any)?.is_out === true
+    const refundAmount = calculateReleaseRefund(purchasePrice, isOut)
 
     // 2. Recupera la squadra per aggiornare il budget
     const { data: teamData, error: teamError } = await supabaseAdmin
@@ -320,7 +335,7 @@ export async function releasePlayer(teamPlayerId: string, actionType: 'refund' |
 
     if (teamError || !teamData) throw new Error('Squadra non trovata.')
 
-    let newBudget = teamData.budget + refundedPrice
+    let newBudget = teamData.budget + refundAmount
 
     // 3. Gestione dello scambio con un giocatore non assegnato (se scelto)
     if (actionType === 'swap') {
@@ -351,7 +366,7 @@ export async function releasePlayer(teamPlayerId: string, actionType: 'refund' |
       const matchPrice = leagueSettings?.swap_replacement_match_price === true
 
       // Il nuovo giocatore costa quanto il giocatore svincolato (se l'opzione è attiva), altrimenti 1 credito fisso
-      const newPlayerCost = matchPrice ? refundedPrice : 1
+      const newPlayerCost = matchPrice ? purchasePrice : 1
       if (newBudget < newPlayerCost) {
         return { success: false, error: `Budget insufficiente per acquistare il rimpiazzo a ${newPlayerCost} credit${newPlayerCost === 1 ? 'o' : 'i'}.` }
       }
@@ -388,10 +403,229 @@ export async function releasePlayer(teamPlayerId: string, actionType: 'refund' |
 
     if (updateBudgetError) throw updateBudgetError
 
-    return { success: true }
+    return { success: true, refundAmount }
   } catch (err: any) {
     console.error('Errore durante lo svincolo:', err)
     return { success: false, error: err.message || 'Errore imprevisto.' }
+  }
+}
+
+export async function importTeamRoster(
+  teamId: string,
+  rows: RosterCsvRow[]
+): Promise<TeamRosterImportResult> {
+  const admin = await requireAdmin()
+  if (!admin.ok) return { success: false, error: admin.error }
+
+  try {
+    if (!teamId.trim()) throw new Error('Seleziona la squadra della lega.')
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new Error('Il CSV non contiene giocatori da importare.')
+    }
+
+    const validatedRows: RosterCsvRow[] = rows.map((row, index) => {
+      if (
+        !row ||
+        typeof row.name !== 'string' ||
+        typeof row.team !== 'string' ||
+        typeof row.role !== 'string'
+      ) {
+        throw new Error(`Riga ${index + 2}: dati del giocatore non validi.`)
+      }
+
+      const name = row.name.trim()
+      const team = row.team.trim()
+      const role = row.role.trim().toUpperCase()
+      const price = Number(row.price)
+
+      if (
+        !name ||
+        !team ||
+        !['P', 'D', 'C', 'A'].includes(role) ||
+        !Number.isSafeInteger(price) ||
+        price < 0
+      ) {
+        throw new Error(`Riga ${index + 2}: nome, squadra, ruolo o costo non validi.`)
+      }
+
+      return { name, team, role: role as RosterCsvRow['role'], price }
+    })
+
+    const [
+      { data: selectedTeam, error: selectedTeamError },
+      { data: settings, error: settingsError },
+      { data: players, error: playersError },
+      { data: realTeams, error: realTeamsError },
+    ] = await Promise.all([
+      supabaseAdmin
+        .from('league_teams')
+        .select('id, name')
+        .eq('id', teamId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('league_settings')
+        .select('initial_budget')
+        .maybeSingle(),
+      supabaseAdmin
+        .from('players')
+        .select('id, name, team, role'),
+      supabaseAdmin
+        .from('teams')
+        .select('name, alias'),
+    ])
+
+    if (selectedTeamError) throw selectedTeamError
+    if (!selectedTeam) throw new Error('La squadra selezionata non esiste.')
+    if (settingsError) throw settingsError
+    if (!settings || !Number.isSafeInteger(settings.initial_budget)) {
+      throw new Error('Impossibile recuperare il budget iniziale della lega.')
+    }
+    if (playersError) throw playersError
+    if (realTeamsError) throw realTeamsError
+
+    const normalize = (value: string) =>
+      value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+
+    const normalizeRole = (value: string) => {
+      const role = normalize(value)
+      const roleCodes: Record<string, string> = {
+        portiere: 'P',
+        difensore: 'D',
+        centrocampista: 'C',
+        attaccante: 'A',
+      }
+      return roleCodes[role] || role.toUpperCase()
+    }
+
+    const teamAliases = new Map<string, string>()
+    for (const team of realTeams || []) {
+      const canonical = normalize(team.alias || team.name)
+      teamAliases.set(normalize(team.name), canonical)
+      if (team.alias) teamAliases.set(normalize(team.alias), canonical)
+    }
+
+    const normalizeTeam = (team: string) =>
+      teamAliases.get(normalize(team)) || normalize(team)
+
+    const playersByName = new Map<string, typeof players>()
+    for (const player of players || []) {
+      const key = normalize(player.name)
+      playersByName.set(key, [...(playersByName.get(key) || []), player])
+    }
+
+    const allPlayers = players || []
+    const importedPlayers = validatedRows.map((row, index) => {
+      const exactNameMatches = playersByName.get(normalize(row.name)) || []
+      const abbreviatedName = exactNameMatches.length === 0
+        ? /^(.+?)\s+[a-z]\.?$/i.exec(row.name)
+        : null
+      const nameMatches = exactNameMatches.length > 0
+        ? exactNameMatches
+        : abbreviatedName
+          ? allPlayers.filter((player) =>
+              normalize(player.name).includes(normalize(abbreviatedName[1]))
+            )
+          : []
+
+      if (nameMatches.length === 0) {
+        throw new Error(`Riga ${index + 2}: giocatore "${row.name}" non trovato nel listone.`)
+      }
+
+      const roleMatches = nameMatches.filter(
+        (player) => normalizeRole(player.role) === row.role
+      )
+      if (roleMatches.length === 0) {
+        throw new Error(`Riga ${index + 2}: ruolo non corrispondente per "${row.name}".`)
+      }
+
+      const teamMatches = roleMatches.filter(
+        (player) => normalizeTeam(player.team) === normalizeTeam(row.team)
+      )
+      const candidates = teamMatches.length > 0 ? teamMatches : roleMatches
+
+      if (abbreviatedName && teamMatches.length === 0) {
+        throw new Error(
+          `Riga ${index + 2}: impossibile identificare "${row.name}" nella squadra "${row.team}".`
+        )
+      }
+
+      if (candidates.length > 1) {
+        throw new Error(
+          `Riga ${index + 2}: "${row.name}" è ambiguo. Verifica nome, squadra e ruolo.`
+        )
+      }
+
+      const player = candidates[0]
+      return {
+        player_id: player.id,
+        player_name: player.name,
+        role: player.role,
+        price: row.price,
+      }
+    })
+
+    const importedPlayerIds = importedPlayers.map((player) => player.player_id)
+    if (new Set(importedPlayerIds).size !== importedPlayerIds.length) {
+      throw new Error('Il CSV contiene lo stesso giocatore più di una volta.')
+    }
+
+    const totalCost = importedPlayers.reduce((total, player) => total + player.price, 0)
+    const remainingBudget = settings.initial_budget - totalCost
+    if (remainingBudget < 0) {
+      throw new Error(
+        `Il costo totale della rosa (${totalCost} FM) supera il budget iniziale (${settings.initial_budget} FM).`
+      )
+    }
+
+    const { data: currentAssignments, error: assignmentsError } = await supabaseAdmin
+      .from('league_team_players')
+      .select('player_id, team_id')
+      .in('player_id', importedPlayerIds)
+
+    if (assignmentsError) throw assignmentsError
+
+    const playerAssignedElsewhere = currentAssignments?.find(
+      (assignment) => assignment.team_id !== teamId
+    )
+    if (playerAssignedElsewhere) {
+      const conflictingPlayer = importedPlayers.find(
+        (player) => player.player_id === playerAssignedElsewhere.player_id
+      )
+      throw new Error(
+        `"${conflictingPlayer?.player_name || 'Un giocatore'}" è già assegnato a un’altra squadra della lega.`
+      )
+    }
+
+    const { error: importError } = await supabaseAdmin.rpc(
+      'replace_league_team_roster',
+      {
+        p_team_id: teamId,
+        p_players: importedPlayers,
+        p_remaining_budget: remainingBudget,
+      }
+    )
+
+    if (importError) throw importError
+
+    revalidatePath('/admin/gestione-rose')
+    revalidatePath('/rosa')
+
+    return {
+      success: true,
+      inserted: importedPlayers.length,
+      totalCost,
+      remainingBudget,
+    }
+  } catch (error) {
+    console.error('Errore durante l’importazione della rosa:', error)
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : 'Errore imprevisto durante l’importazione.',
+    }
   }
 }
 
