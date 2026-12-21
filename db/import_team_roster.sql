@@ -79,3 +79,5 @@ revoke all on function public.replace_league_team_roster(uuid, jsonb, integer)
   from public, anon, authenticated;
 grant execute on function public.replace_league_team_roster(uuid, jsonb, integer)
   to service_role;
+
+notify pgrst, 'reload schema';

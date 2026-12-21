@@ -60,7 +60,7 @@ Esegui gli script necessari una sola volta per ogni database (o ambiente). In pa
 
 Gli amministratori possono avviare l’importazione dal pulsante nella card della squadra in **Squadre Lega**. Il CSV deve essere separato da punto e virgola e contenere le colonne `Ruolo`, `Nome`, `Squadra` e `Costo d'acquisto`. L’importazione sostituisce integralmente la rosa della squadra selezionata e ricalcola il budget residuo dal budget iniziale meno il costo totale importato. I giocatori devono esistere nel listone, non essere duplicati e non appartenere a un’altra squadra.
 
-Prima di usare la funzione, esegui `db/import_team_roster.sql` nel SQL Editor di Supabase.
+Prima di usare la funzione, esegui `db/import_team_roster.sql` nel SQL Editor di Supabase. Lo script richiede anche il refresh dello schema cache di PostgREST; se la funzione era già stata creata senza essere rilevata, esegui `notify pgrst, 'reload schema';` nel SQL Editor.
 
 ## Novità delle release
 
