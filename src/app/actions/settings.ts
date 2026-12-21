@@ -4,20 +4,19 @@ import { supabase } from '../../lib/supabaseClient' // Mantieni il tuo percorso 
 import { createClient } from '@supabase/supabase-js'
 import { requireAdmin } from '../../lib/requireAdmin'
 import { revalidatePath } from 'next/cache'
+import { areReleaseRefundSettingsValid, type ReleaseRefundSettings, type RefundRounding } from '../../lib/releaseRefund'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SECRET_KEY!
 )
 
-export type LeagueSettings = {
+export type LeagueSettings = ReleaseRefundSettings & {
   league_name?: string
   max_participants: number
   initial_budget: number
   auction_timeout_seconds: number
   call_timeout_seconds: number
-  // Se true, il rimpiazzo preso dagli svincolati costa quanto il giocatore svincolato; se false, costa 1 FM fisso
-  swap_replacement_match_price: boolean
 }
 
 export async function resetLeagueAction() {
@@ -70,19 +69,12 @@ export async function getLeagueSettings(): Promise<LeagueSettings> {
   const { data, error } = await supabaseClient
     .from('league_settings')
     .select('*')
+    .eq('id', 1)
     .single()
 
   if (error) {
     console.error('Errore nel recupero delle impostazioni:', error.message)
-    // Ritorna valori di fallback se la riga non esiste ancora
-    return {
-      league_name: 'Il mio Fantacalcio',
-      max_participants: 8,
-      initial_budget: 500,
-      auction_timeout_seconds: 30,
-      call_timeout_seconds: 10,
-      swap_replacement_match_price: false,
-    }
+    throw new Error('Impossibile caricare le impostazioni della lega.')
   }
 
   return data
@@ -98,35 +90,33 @@ export async function updateLeagueSettings(formData: FormData) {
   const league_name = formData.get('league_name') as string
   const max_participants = parseInt(formData.get('max_participants') as string)
   const initial_budget = parseInt(formData.get('initial_budget') as string)
-  const auction_timeout_seconds = parseInt(formData.get('auction_timeout_seconds') as string)
-  const call_timeout_seconds = parseInt(formData.get('call_timeout_seconds') as string)
-  const swap_replacement_match_price = formData.get('swap_replacement_match_price') === 'on'
-
-  // 1. Estrai i valori (con log per debug)
-  const settingsData = {
-    id: 1, // Forza l'id a 1 per essere sicuri di sovrascrivere sempre la stessa riga
-    league_name: formData.get('league_name') as string,
-    max_participants: parseInt(formData.get('max_participants') as string),
-    initial_budget: parseInt(formData.get('initial_budget') as string),
-    auction_timeout_seconds: parseInt(formData.get('auction_timeout_seconds') as string),
-    call_timeout_seconds: parseInt(formData.get('call_timeout_seconds') as string),
-    swap_replacement_match_price,
+  const parseNumber = (name: string) => {
+    const value = formData.get(name)
+    return typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+  }
+  const refundSettings: ReleaseRefundSettings = {
+    release_in_list_percentage: parseNumber('release_in_list_percentage'),
+    release_in_list_rounding: formData.get('release_in_list_rounding') as RefundRounding,
+    release_in_list_minimum: parseNumber('release_in_list_minimum'),
+    release_out_list_percentage: parseNumber('release_out_list_percentage'),
+    release_out_list_rounding: formData.get('release_out_list_rounding') as RefundRounding,
+    release_out_list_minimum: parseNumber('release_out_list_minimum'),
+  }
+  if (!areReleaseRefundSettingsValid(refundSettings)) {
+    return { success: false, error: 'Impostazioni rimborso svincoli non valide.' }
   }
 
-  console.log("Dati inviati a Supabase:", settingsData) // Controlla il terminale del server!
-
-  // Effettua l'update sulla tabella league_settings (supponendo ci sia una riga con id = 1 o la prima disponibile)
   const { error } = await supabaseClient
     .from('league_settings')
-    .upsert({
+    .update({
       league_name,
       max_participants,
       initial_budget,
-      auction_timeout_seconds,
-      call_timeout_seconds,
-      swap_replacement_match_price,
+      ...refundSettings,
     })
-    .eq('id', 1) // Se usi un id fisso o un altro selettore univoco
+    .eq('id', 1)
+    .select('id')
+    .single()
 
   if (error) {
     console.error('Errore durante l\'aggiornamento:', error.message)

@@ -6,7 +6,12 @@ import { swapPlayersBetweenTeams, releasePlayer } from '../../../app/actions/adm
 import { getCurrentUser, logout } from '../../actions/auth'
 import { ArrowLeftRight, Shield, AlertCircle, CheckCircle2, UserMinus, Search } from 'lucide-react'
 import DashboardSidebar from '../../../components/DashboardSidebar'
-import { calculateReleaseRefund } from '../../../lib/releaseRefund'
+import {
+  areReleaseRefundSettingsValid,
+  calculateReleaseRefund,
+  type ReleaseRefundSettings,
+  type ReleaseType,
+} from '../../../lib/releaseRefund'
 
 interface UserProfile {
   id: string
@@ -57,7 +62,7 @@ export default function GestioneRosePage() {
   const [targetTeamId, setTargetTeamId] = useState('')
   const [targetTeamPlayerId, setTargetTeamPlayerId] = useState('')
   
-  const [releaseActionType, setReleaseActionType] = useState<'refund' | 'swap'>('refund')
+  const [releaseType, setReleaseType] = useState<ReleaseType | ''>('')
   
   // Stati per l'Autocomplete del giocatore svincolato
   const [freePlayerSearch, setFreePlayerSearch] = useState('')
@@ -65,7 +70,7 @@ export default function GestioneRosePage() {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  const [swapReplacementMatchPrice, setSwapReplacementMatchPrice] = useState(false)
+  const [refundSettings, setRefundSettings] = useState<ReleaseRefundSettings | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [feedback, setFeedback] = useState<{ success?: string; error?: string } | null>(null)
 
@@ -97,31 +102,39 @@ export default function GestioneRosePage() {
 
       if (teamsError) throw teamsError
 
-      const { data: assignedData } = await supabase
+      const { data: assignedData, error: assignedError } = await supabase
         .from('league_team_players')
         .select('player_id')
 
+      if (assignedError) throw assignedError
       const assignedIds = new Set((assignedData || []).map((row) => row.player_id))
 
       const { data: allPlayersData, error: apError } = await supabase
         .from('players')
-        .select('id, name, team, role')
+        .select('id, name, team, role, is_out')
         .order('name')
 
       if (apError) throw apError
 
-      const unassigned = (allPlayersData || []).filter((p) => !assignedIds.has(p.id))
+      const unassigned = (allPlayersData || []).filter((p) => !p.is_out && !assignedIds.has(p.id))
       setFreePlayers(unassigned)
 
-      const { data: leagueSettingsData } = await supabase
+      const { data: leagueSettingsData, error: settingsError } = await supabase
         .from('league_settings')
-        .select('swap_replacement_match_price')
+        .select('release_in_list_percentage, release_in_list_rounding, release_in_list_minimum, release_out_list_percentage, release_out_list_rounding, release_out_list_minimum')
+        .eq('id', 1)
         .single()
 
-      setSwapReplacementMatchPrice(Boolean(leagueSettingsData?.swap_replacement_match_price))
+      if (settingsError || !leagueSettingsData || !areReleaseRefundSettingsValid(leagueSettingsData)) {
+        console.error('Errore caricamento impostazioni svincoli:', settingsError)
+        setRefundSettings(null)
+        setFeedback({ error: 'Impossibile caricare le impostazioni svincoli. Verifica la migrazione db/release_players.sql.' })
+      } else {
+        setRefundSettings(leagueSettingsData)
+      }
 
       const teamsWithRostersPromises = teamsData.map(async (team) => {
-        const { data: rosterData } = await supabase
+        const { data: rosterData, error: rosterError } = await supabase
           .from('league_team_players')
           .select(`
             id,
@@ -136,6 +149,7 @@ export default function GestioneRosePage() {
           `)
           .eq('team_id', team.id)
 
+        if (rosterError) throw rosterError
         const formattedRoster: TeamRosterItem[] = (rosterData || []).map((item: any) => ({
           id: item.id,
           price: item.price,
@@ -162,6 +176,7 @@ export default function GestioneRosePage() {
       setTeams(resolvedTeams)
     } catch (err) {
       console.error('Errore nel caricamento:', err)
+      setFeedback({ error: 'Impossibile caricare le rose. Riprova.' })
     } finally {
       setLoading(false)
     }
@@ -173,7 +188,6 @@ export default function GestioneRosePage() {
 
   const handleActionSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    console.log("=== SUBMIT AVVIATO ===", { modalType, releaseActionType, selectedFreePlayer, targetTeamId, targetTeamPlayerId })
     
     if (!selectedItem) {
       console.log("Errore: selectedItem mancante")
@@ -208,24 +222,23 @@ export default function GestioneRosePage() {
           setFeedback({ error: res.error || 'Errore durante lo scambio.' })
         }
       } else if (modalType === 'release') {
-        console.log("Chiamata a releasePlayer con:", {
-          teamPlayerId: selectedItem.item.id,
-          releaseActionType,
-          newPlayerId: releaseActionType === 'swap' ? selectedFreePlayer?.id : undefined
-        })
+        if (!releaseType || (releaseType === 'ordinary' && !selectedFreePlayer)) {
+          setFeedback({ error: 'Seleziona il tipo di svincolo e, se necessario, il rimpiazzo.' })
+          return
+        }
 
         const res = await releasePlayer(
           selectedItem.item.id, 
-          releaseActionType, 
-          releaseActionType === 'swap' ? selectedFreePlayer?.id : undefined
+          releaseType,
+          releaseType === 'ordinary' ? selectedFreePlayer?.id : undefined
         )
         console.log("Risposta release:", res)
 
         if (res.success) {
           setFeedback({
-            success: releaseActionType === 'refund'
-              ? `Giocatore svincolato. Rimborso: ${res.refundAmount} FM.`
-              : `Giocatore svincolato e rimpiazzato. Rimborso: ${res.refundAmount} FM.`,
+            success: releaseType === 'repair'
+              ? `Giocatore svincolato per la riparazione. Rimborso: ${res.refundAmount} FM.`
+              : 'Giocatore svincolato e rimpiazzato. Il budget resta invariato.',
           })
           setSelectedItem(null)
           await fetchData()
@@ -240,48 +253,6 @@ export default function GestioneRosePage() {
       setIsSubmitting(false)
     }
   }
-
-  // const handleActionSubmit = async (e: React.FormEvent) => {
-  //   e.preventDefault()
-  //   if (!selectedItem) return
-
-  //   setIsSubmitting(true)
-  //   setFeedback(null)
-
-  //   if (modalType === 'swap') {
-  //     if (!targetTeamId || !targetTeamPlayerId) return
-  //     if (selectedItem.fromTeamId === targetTeamId) {
-  //       setFeedback({ error: 'La squadra di destinazione è uguale a quella attuale!' })
-  //       setIsSubmitting(false)
-  //       return
-  //     }
-
-  //     const res = await swapPlayersBetweenTeams(selectedItem.item.id, targetTeamPlayerId)
-  //     if (res.success) {
-  //       setFeedback({ success: 'Scambio effettuato con successo!' })
-  //       setSelectedItem(null)
-  //       await fetchData()
-  //     } else {
-  //       setFeedback({ error: res.error || 'Errore durante lo scambio.' })
-  //     }
-  //   } else if (modalType === 'release') {
-  //     const res = await releasePlayer(
-  //       selectedItem.item.id, 
-  //       releaseActionType, 
-  //       releaseActionType === 'swap' ? selectedFreePlayer?.id : undefined
-  //     )
-
-  //     if (res.success) {
-  //       setFeedback({ success: releaseActionType === 'refund' ? 'Giocatore svincolato con rimborso!' : 'Giocatore svincolato e rimpiazzato con successo!' })
-  //       setSelectedItem(null)
-  //       await fetchData()
-  //     } else {
-  //       setFeedback({ error: res.error || 'Errore durante lo svincolo.' })
-  //     }
-  //   }
-
-  //   setIsSubmitting(false)
-  // }
 
   if (loading || !user) {
     return (
@@ -306,13 +277,13 @@ export default function GestioneRosePage() {
     item => item.players?.role?.toLowerCase() === currentRoleFilter?.toLowerCase()
   )
 
-  const replacementPrice = swapReplacementMatchPrice ? (selectedItem?.item.price ?? 1) : 1
-  const refundAmount = selectedItem
+  const refundAmount = selectedItem && refundSettings
     ? calculateReleaseRefund(
         selectedItem.item.price,
-        selectedItem.item.players?.is_out ?? false
+        selectedItem.item.players?.is_out ?? false,
+        refundSettings
       )
-    : 0
+    : null
 
   const roleOrder: Record<string, number> = {
     'P': 1, 'Portiere': 1, 'portiere': 1,
@@ -418,7 +389,7 @@ export default function GestioneRosePage() {
                                     onClick={() => {
                                       setSelectedItem({ item, fromTeamId: team.id })
                                       setModalType('release')
-                                      setReleaseActionType('refund')
+                                      setReleaseType('')
                                       setSelectedFreePlayer(null)
                                       setFreePlayerSearch('')
                                       setFeedback(null)
@@ -457,6 +428,9 @@ export default function GestioneRosePage() {
               <form onSubmit={handleActionSubmit} className="space-y-4">
                 {modalType === 'swap' ? (
                   <div className="space-y-3">
+                    <p className="text-xs text-muted">
+                      I giocatori mantengono il proprio costo d’acquisto; i budget residui non cambiano.
+                    </p>
                     <div>
                       <label className="block text-xs font-semibold text-muted uppercase tracking-wider mb-2">
                         1. Seleziona Squadra Destinataria
@@ -515,35 +489,50 @@ export default function GestioneRosePage() {
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
-                          onClick={() => setReleaseActionType('refund')}
+                          onClick={() => {
+                            setReleaseType('repair')
+                            setSelectedFreePlayer(null)
+                            setFeedback(null)
+                          }}
                           className={`py-2 px-3 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                            releaseActionType === 'refund' 
+                            releaseType === 'repair'
                               ? 'bg-danger/20 border-danger text-danger-hover' 
                               : 'bg-surface-elevated border-border text-muted'
                           }`}
                         >
-                          Solo Rimborso ({refundAmount} FM)
+                          Asta di riparazione
                         </button>
                         <button
                           type="button"
-                          onClick={() => setReleaseActionType('swap')}
+                          onClick={() => {
+                            setReleaseType('ordinary')
+                            setSelectedFreePlayer(null)
+                            setFeedback(null)
+                          }}
                           className={`py-2 px-3 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                            releaseActionType === 'swap' 
+                            releaseType === 'ordinary'
                               ? 'bg-primary/20 border-primary text-primary-hover' 
                               : 'bg-surface-elevated border-border text-muted'
                           }`}
                         >
-                          Svincolo + Rimpiazzo (costo {replacementPrice} FM)
+                          Fuori sessione
                         </button>
                       </div>
-                      {releaseActionType === 'swap' && (
+                      {releaseType === 'repair' && (
                         <p className="mt-2 text-[10px] leading-relaxed text-muted-2">
-                          Rimborso per lo svincolo: {refundAmount} FM.
+                          {refundAmount === null
+                            ? 'Impostazioni rimborso non disponibili.'
+                            : `Rimborso previsto: ${refundAmount} FM. Il rimpiazzo si acquista all’asta.`}
+                        </p>
+                      )}
+                      {releaseType === 'ordinary' && (
+                        <p className="mt-2 text-[10px] leading-relaxed text-muted-2">
+                          Rimpiazzo obbligatorio a {selectedItem.item.price} FM; il budget resta invariato.
                         </p>
                       )}
                     </div>
 
-                    {releaseActionType === 'swap' && (
+                    {releaseType === 'ordinary' && (
                       <div className="space-y-2 relative" ref={dropdownRef}>
                         <label className="block text-xs font-semibold text-muted uppercase tracking-wider">
                           Cerca Nuovo Giocatore ({currentRoleFilter})
@@ -594,6 +583,9 @@ export default function GestioneRosePage() {
                   </div>
                 )}
 
+                {feedback?.error && (
+                  <p role="alert" className="text-xs text-danger">{feedback.error}</p>
+                )}
                 <div className="flex items-center justify-end gap-3 pt-2">
                   <button
                     type="button"
@@ -604,7 +596,7 @@ export default function GestioneRosePage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={isSubmitting || (modalType === 'swap' && (!targetTeamId || !targetTeamPlayerId)) || (modalType === 'release' && releaseActionType === 'swap' && !selectedFreePlayer)}
+                    disabled={isSubmitting || (modalType === 'swap' && (!targetTeamId || !targetTeamPlayerId)) || (modalType === 'release' && (!releaseType || (releaseType === 'ordinary' && !selectedFreePlayer) || (releaseType === 'repair' && !refundSettings)))}
                     className="px-4 py-2 rounded-xl text-sm font-semibold bg-primary hover:bg-primary-hover text-white shadow-lg shadow-primary/20 transition-all disabled:opacity-50 cursor-pointer"
                   >
                     {isSubmitting ? 'Elaborazione...' : 'Conferma'}

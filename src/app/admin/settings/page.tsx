@@ -29,6 +29,7 @@ import {
 
 import DashboardSidebar from '../../../components/DashboardSidebar'
 import { startNewSeason } from '../../../app/actions/admin'
+import { areReleaseRefundSettingsValid, type ReleaseRefundSettings } from '../../../lib/releaseRefund'
 
 interface CurrentUser {
   id: string
@@ -38,12 +39,7 @@ interface CurrentUser {
 }
 
 interface SettingsState
-  extends Omit<
-    LeagueSettings,
-    'auction_timeout_seconds' |
-    'call_timeout_seconds' |
-    'swap_replacement_match_price'
-  > {
+  extends Pick<LeagueSettings, 'max_participants' | 'initial_budget'> {
   league_name?: string
 }
 
@@ -73,8 +69,7 @@ export default function AdminSettingsPage() {
       league_name: '',
     })
 
-  const [swapReplacementMatchPrice, setSwapReplacementMatchPrice] =
-    useState(false)
+  const [refundSettings, setRefundSettings] = useState<ReleaseRefundSettings | null>(null)
 
   const [isSidebarOpen, setIsSidebarOpen] =
     useState(true)
@@ -89,6 +84,7 @@ export default function AdminSettingsPage() {
           getCurrentUser(),
         ])
 
+        setCurrentUser(user)
         setSettings({
           league_name: data.league_name || '',
           max_participants:
@@ -97,11 +93,11 @@ export default function AdminSettingsPage() {
             data.initial_budget,
         })
 
-        setSwapReplacementMatchPrice(
-          Boolean(data.swap_replacement_match_price)
-        )
+        if (!areReleaseRefundSettingsValid(data)) {
+          throw new Error('Impostazioni svincoli non disponibili: applica db/release_players.sql.')
+        }
+        setRefundSettings(data)
 
-        setCurrentUser(user)
       } catch (error) {
         console.error(
           'Errore caricamento impostazioni:',
@@ -110,8 +106,7 @@ export default function AdminSettingsPage() {
 
         setMessage({
           type: 'error',
-          text:
-            'Impossibile caricare le impostazioni della lega.',
+          text: error instanceof Error ? error.message : 'Impossibile caricare le impostazioni della lega.',
         })
       } finally {
         setLoading(false)
@@ -583,52 +578,44 @@ export default function AdminSettingsPage() {
                 </div>
               </div>
 
-              {/* PREZZO RIMPIAZZO SVINCOLI */}
-
               <div className="px-5 md:px-6 pb-5 md:pb-6">
                 <div className="rounded-xl bg-background/40 border border-border/70 p-4">
                   <label className="text-[10px] uppercase tracking-wider text-muted font-bold block mb-1.5">
-                    Prezzo rimpiazzo negli svincoli
+                    Rimborso svincoli di riparazione
                   </label>
-
                   <p className="text-[11px] text-muted-2 mb-3 leading-relaxed">
-                    Quando svincoli un giocatore e lo sostituisci con uno
-                    preso dalla lista svincolati, il nuovo giocatore può
-                    costare sempre 1 FM oppure lo stesso prezzo del
-                    giocatore che hai svincolato.
+                    Imposta percentuale del costo d’acquisto, arrotondamento e
+                    rimborso minimo separatamente per giocatori in lista e fuori lista.
                   </p>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSwapReplacementMatchPrice(false)}
-                      className={`py-2 px-3 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                        !swapReplacementMatchPrice
-                          ? 'bg-primary/20 border-primary text-primary-hover'
-                          : 'bg-surface border-border text-muted'
-                      }`}
-                    >
-                      Sempre 1 FM
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setSwapReplacementMatchPrice(true)}
-                      className={`py-2 px-3 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                        swapReplacementMatchPrice
-                          ? 'bg-primary/20 border-primary text-primary-hover'
-                          : 'bg-surface border-border text-muted'
-                      }`}
-                    >
-                      Come il giocatore svincolato
-                    </button>
-                  </div>
-
-                  <input
-                    type="hidden"
-                    name="swap_replacement_match_price"
-                    value={swapReplacementMatchPrice ? 'on' : 'off'}
-                  />
+                  {refundSettings && (['in', 'out'] as const).map((status) => (
+                    <fieldset key={status} className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <legend className="text-xs font-bold text-white">
+                        {status === 'in' ? 'Giocatori in lista' : 'Giocatori fuori lista'}
+                      </legend>
+                      <label className="text-xs text-muted">
+                        Percentuale
+                        <input type="number" name={`release_${status}_list_percentage`} required min={0} max={100} step={1}
+                          defaultValue={refundSettings[`release_${status}_list_percentage`]}
+                          className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-white" />
+                      </label>
+                      <label className="text-xs text-muted">
+                        Arrotondamento
+                        <select name={`release_${status}_list_rounding`}
+                          defaultValue={refundSettings[`release_${status}_list_rounding`]}
+                          className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-white">
+                          <option value="floor">Per difetto</option>
+                          <option value="ceil">Per eccesso</option>
+                          <option value="nearest">Al più vicino</option>
+                        </select>
+                      </label>
+                      <label className="text-xs text-muted">
+                        Minimo (FM)
+                        <input type="number" name={`release_${status}_list_minimum`} required min={0} step={1}
+                          defaultValue={refundSettings[`release_${status}_list_minimum`]}
+                          className="mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-white" />
+                      </label>
+                    </fieldset>
+                  ))}
                 </div>
               </div>
 
@@ -637,7 +624,7 @@ export default function AdminSettingsPage() {
               <div className="px-5 md:px-6 py-4 border-t border-border/70 flex justify-end">
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || !refundSettings}
                   className="
                     inline-flex
                     items-center
