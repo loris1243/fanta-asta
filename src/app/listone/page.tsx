@@ -40,6 +40,7 @@ interface Player {
   team: string
   quotation: number
   fanta_media: number
+  pgv: number
   fvm: number
   is_out: boolean
 }
@@ -78,6 +79,8 @@ export default function ListonePage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [roleFilter, setRoleFilter] = useState('TUTTI')
   const [teamFilter, setTeamFilter] = useState('TUTTE')
+  const [minPgv, setMinPgv] = useState('')
+  const [maxPgv, setMaxPgv] = useState('')
   const [showOnlyFree, setShowOnlyFree] = useState(false)
 
   const [availableTeams, setAvailableTeams] = useState<string[]>([])
@@ -270,6 +273,10 @@ export default function ListonePage() {
       (team) =>
         team.alias?.trim().toLowerCase() ===
         normalizedPlayerTeam
+    ) ?? teams.find(
+      (team) =>
+        team.name.trim().toLowerCase() ===
+        normalizedPlayerTeam
     )
   }
 
@@ -296,7 +303,7 @@ export default function ListonePage() {
         : `linear-gradient(90deg, ${colors
             .map(
               (color, index) =>
-                `${color}${(index / colors.length) * 100}%, ${color}${((index + 1) / colors.length) * 100}%`
+                `${color} ${(index / colors.length) * 100}%, ${color} ${((index + 1) / colors.length) * 100}%`
             )
             .join(', ')})`
 
@@ -357,15 +364,30 @@ export default function ListonePage() {
     const matchesTeam =
       teamFilter === 'TUTTE' || player.team === teamFilter
 
+    const matchesMinPgv =
+      minPgv === '' || (player.pgv ?? 0) >= Number(minPgv)
+
+    const matchesMaxPgv =
+      maxPgv === '' || (player.pgv ?? 0) <= Number(maxPgv)
+
     const matchesFree = !showOnlyFree || !playerAssignedTeams[player.id]
 
-    return matchesSearch && matchesRole && matchesTeam && matchesFree
+    return (
+      matchesSearch &&
+      matchesRole &&
+      matchesTeam &&
+      matchesMinPgv &&
+      matchesMaxPgv &&
+      matchesFree
+    )
   })
 
   const handleResetFilters = () => {
     setSearchTerm('')
     setRoleFilter('TUTTI')
     setTeamFilter('TUTTE')
+    setMinPgv('')
+    setMaxPgv('')
     setShowOnlyFree(false)
     setCurrentPage(1)
   }
@@ -382,7 +404,7 @@ export default function ListonePage() {
 
   useEffect(() => {
     setCurrentPage(1)
-  }, [searchTerm, roleFilter, teamFilter, showOnlyFree])
+  }, [searchTerm, roleFilter, teamFilter, minPgv, maxPgv, showOnlyFree])
 
   useEffect(() => {
     if (currentPage > totalPages) {
@@ -462,7 +484,7 @@ export default function ListonePage() {
           {/* FILTRI */}
           <section className="bg-surface-elevated/80 border border-border/80 rounded-2xl shadow-xl overflow-hidden">
             <div className="p-5 md:p-6 space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[1.6fr_0.8fr_1fr_auto] gap-4 items-end">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[1.5fr_0.8fr_1fr_0.65fr_0.65fr_auto] gap-4 items-end">
 
                 {/* RICERCA */}
                 <div className="space-y-1.5">
@@ -518,6 +540,37 @@ export default function ListonePage() {
                   </select>
                 </div>
 
+                {/* PARTITE GIOCATE A VOTO */}
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-wider text-muted">
+                    PGv min
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={minPgv}
+                    onChange={(e) => setMinPgv(e.target.value)}
+                    placeholder="Min"
+                    className="w-full bg-background/70 border border-border rounded-xl px-4 py-3 text-sm text-white placeholder:text-muted-2 outline-none focus:border-primary transition"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-black uppercase tracking-wider text-muted">
+                    PGv max
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={maxPgv}
+                    onChange={(e) => setMaxPgv(e.target.value)}
+                    placeholder="Max"
+                    className="w-full bg-background/70 border border-border rounded-xl px-4 py-3 text-sm text-white placeholder:text-muted-2 outline-none focus:border-primary transition"
+                  />
+                </div>
+
                 {/* RESET */}
                 <button
                   type="button"
@@ -526,6 +579,8 @@ export default function ListonePage() {
                     !searchTerm &&
                     roleFilter === 'TUTTI' &&
                     teamFilter === 'TUTTE' &&
+                    !minPgv &&
+                    !maxPgv &&
                     !showOnlyFree
                   }
                   className="h-[46px] inline-flex items-center justify-center gap-2 px-4 rounded-xl border border-border bg-surface/60 text-xs font-bold text-muted hover:text-white hover:bg-surface-hover disabled:opacity-30 disabled:cursor-not-allowed transition"
@@ -570,7 +625,7 @@ export default function ListonePage() {
           {/* TABELLA */}
           <section className="bg-surface-elevated/80 border border-border/80 rounded-2xl shadow-xl overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[820px]">
+              <table className="w-full text-left border-collapse min-w-[900px]">
                 <thead>
                   <tr className="border-b border-border bg-background/30">
                     <th className="px-5 md:px-6 py-4 text-[10px] font-black uppercase tracking-wider text-muted-2">
@@ -581,6 +636,9 @@ export default function ListonePage() {
                     </th>
                     <th className="px-5 md:px-6 py-4 text-[10px] font-black uppercase tracking-wider text-muted-2">
                       Squadra / Proprietario
+                    </th>
+                    <th className="px-5 md:px-6 py-4 text-right text-[10px] font-black uppercase tracking-wider text-muted-2">
+                      PGv
                     </th>
                     <th className="px-5 md:px-6 py-4 text-right text-[10px] font-black uppercase tracking-wider text-muted-2">
                       FantaMedia
@@ -682,6 +740,13 @@ export default function ListonePage() {
                             </div>
                           </td>
 
+                          {/* PARTITE GIOCATE A VOTO */}
+                          <td className="px-5 md:px-6 py-4 text-right">
+                            <span className="text-sm font-bold text-white">
+                              {player.pgv ?? 0}
+                            </span>
+                          </td>
+
                           {/* FANTAMEDIA */}
                           <td className="px-5 md:px-6 py-4 text-right">
                             <div className="inline-flex flex-col items-end">
@@ -727,7 +792,7 @@ export default function ListonePage() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={5} className="py-20 text-center">
+                      <td colSpan={6} className="py-20 text-center">
                         <div className="flex flex-col items-center gap-3">
                           <Search className="w-8 h-8 text-muted-2" />
                           <div>

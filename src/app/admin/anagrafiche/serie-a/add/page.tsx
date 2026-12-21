@@ -87,6 +87,15 @@ export default function AddSerieATeamPage() {
       return
     }
 
+    const normalizedColors = colors.map((color) => color.trim())
+    if (normalizedColors.some((color) => !/^#[0-9A-Fa-f]{6}$/.test(color))) {
+      setMessage({
+        type: 'error',
+        text: 'Inserisci tutti i colori nel formato esadecimale #RRGGBB.',
+      })
+      return
+    }
+
     setLoading(true)
 
     try {
@@ -97,8 +106,8 @@ export default function AddSerieATeamPage() {
             {
               name: name.trim(),
               alias: alias.trim(),
-              color: colors[0],
-              colors: colors,
+              color: normalizedColors[0],
+              colors: normalizedColors,
             },
           ])
 

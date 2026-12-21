@@ -1,36 +1,79 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FantAsta
 
-## Getting Started
+Applicazione web per organizzare una lega di fantacalcio: gestione partecipanti e rose, aste live, listone giocatori e obiettivi.
 
-First, run the development server:
+## Funzionalità
+
+- **Utenti:** accesso, consultazione della rosa, listone con filtri, gestione degli obiettivi e partecipazione alle aste.
+- **Amministratori:** gestione dei partecipanti e delle rose, configurazione della lega, importazione Excel del listone, anagrafica delle squadre di Serie A ed esportazione delle rose.
+- **Aste:** aste live e modalità demo, con rose e transazioni demo separate da quelle reali.
+- **FantaAwards:** gestione e votazione dei premi della lega.
+
+## Requisiti
+
+- Node.js `>=20.9.0`
+- npm
+- Un progetto Supabase configurato con lo schema e le policy richieste dall'applicazione
+
+## Configurazione locale
+
+1. Installa le dipendenze:
+
+   ```bash
+   npm ci
+   ```
+
+2. Crea `.env.local` nella root del progetto e inserisci le credenziali del tuo progetto Supabase:
+
+   ```dotenv
+   NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<publishable-key>
+   SUPABASE_SECRET_KEY=<secret-key>
+   ```
+
+   `SUPABASE_SECRET_KEY` è usata solo dal server: non rinominarla con il prefisso `NEXT_PUBLIC_` e non inserirla nel codice o in file versionati.
+
+3. Avvia l'applicazione in sviluppo:
+
+   ```bash
+   npm run dev
+   ```
+
+   Apri [http://localhost:3000](http://localhost:3000).
+
+## Database Supabase
+
+Il repository **non contiene uno script completo per creare da zero lo schema del database**. L'istanza Supabase deve avere già le tabelle, le funzioni, gli utenti e le policy richieste dall'applicazione. Gli script in `db/` sono modifiche incrementali da eseguire nel SQL Editor di Supabase:
+
+| Script | Scopo |
+| --- | --- |
+| `db/demo_mode.sql` | Aggiunge il supporto alle aste demo e crea le relative tabelle. |
+| `db/place_bid.sql` | Installa la funzione atomica per le offerte; eseguirlo dopo `db/demo_mode.sql`. |
+| `db/disable_users.sql` | Aggiunge il campo per disabilitare i partecipanti. |
+| `db/add_players_pgv.sql` | Aggiunge `players.pgv`, le partite giocate a voto importate dal listone. |
+| `db/release_notes.sql` | Crea la tabella e le policy per ricordare le novità già lette da ogni utente. |
+
+Esegui gli script necessari una sola volta per ogni database (o ambiente). In particolare, applica `db/add_players_pgv.sql` prima di importare un listone che include la colonna `PGv`.
+
+## Novità delle release
+
+Al primo accesso dopo una release, gli utenti vedono un modal con le novità. La conferma **Ho letto** viene salvata per account e release, quindi non viene riproposta allo stesso utente su un altro dispositivo. Applica `db/release_notes.sql` per creare la tabella dei read receipt.
+
+Il contenuto è versionato in `src/lib/releaseNotes.ts`: per ogni release aggiorna l'ID, la data, il titolo e l'elenco delle novità. L'ID deve essere diverso da quelli delle release precedenti affinché il modal venga mostrato di nuovo.
+
+## Comandi disponibili
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run dev     # server di sviluppo
+npm run lint    # ESLint
+npm run build   # build di produzione
+npm run start   # avvia la build di produzione
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Non è configurato uno script di test automatici nel `package.json`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Note per il deploy
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Configura le tre variabili d'ambiente sopra indicate anche nell'ambiente di hosting.
+- Applica gli script SQL richiesti al database Supabase di destinazione.
+- Mantieni la chiave segreta Supabase solo tra le variabili server-side.

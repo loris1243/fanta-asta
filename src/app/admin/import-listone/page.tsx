@@ -137,7 +137,7 @@ export default function ImportListonePage() {
           } = await supabase
             .from('players')
             .select(
-              'id, name, quotation, fvm, is_out, team'
+              'id, name, quotation, fvm, pgv, is_out, team'
             )
 
           if (existingPlayersError) {
@@ -181,6 +181,7 @@ export default function ImportListonePage() {
             const roleMantra = row['R.MANTRA'] || ''
             const quotation = Number(row['QUOT.'] || 0)
             const fantaMedia = Number(row['FM'] || 0)
+            const pgv = Number(row['PGv'] || 0)
             const rawFvm = Number(row['FVM/1000'] || 0)
             // Ricalcola il FVM in base al budget effettivo della lega (arrotondato a intero o mantenuto decimale)
             const fvm = Math.round(rawFvm * budgetRatio)
@@ -211,6 +212,7 @@ export default function ImportListonePage() {
                       role_mantra: roleMantra,
                       quotation,
                       fanta_media: fantaMedia,
+                      pgv,
                       fvm,
                       is_out: isOut,
                     },
@@ -240,6 +242,7 @@ export default function ImportListonePage() {
                     role_mantra: roleMantra,
                     quotation,
                     fanta_media: fantaMedia,
+                    pgv,
                     fvm,
                     is_out: isOut,
                     updated_at:
@@ -255,6 +258,7 @@ export default function ImportListonePage() {
 
               if (
                 existing.quotation !== quotation ||
+                existing.pgv !== pgv ||
                 existing.fvm !== fvm ||
                 existing.is_out !== isOut ||
                 existing.team !== team
@@ -263,6 +267,9 @@ export default function ImportListonePage() {
                 const changes: string[] = []
                 if (existing.quotation !== quotation) {
                   changes.push(`Quot: ${existing.quotation} ➔ ${quotation}`)
+                }
+                if (existing.pgv !== pgv) {
+                  changes.push(`PGv: ${existing.pgv} ➔ ${pgv}`)
                 }
                 if (existing.team !== team) {
                   changes.push(`Sq: ${existing.team} ➔ ${team}`)

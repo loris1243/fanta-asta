@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation'
 import { useState } from 'react'
 import { exportRossterExcel } from '../app/actions/export'
 import Link from 'next/link'
+import ReleaseNotesModal from './ReleaseNotesModal'
 import {
   LogOut,
   Shield,
@@ -56,25 +57,37 @@ export default function DashboardSidebar({
   const [isExporting, setIsExporting] = useState(false) // Stato di caricamento export
 
   const handleExport = async () => {
-    const res = await exportRossterExcel()
-    if (res.success && res.data) {
-      // Converte la stringa base64 in un Blob ZIP
-      const byteCharacters = atob(res.data)
-      const byteNumbers = new Array(byteCharacters.length)
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i)
-      }
-      const byteArray = new Uint8Array(byteNumbers)
-      const blob = new Blob([byteArray], { type: 'application/zip' })
+    setIsExporting(true)
+    try {
+      const res = await exportRossterExcel()
+      if (res.success && res.data) {
+        // Converte la stringa base64 in un Blob ZIP
+        const byteCharacters = atob(res.data)
+        const byteNumbers = new Array(byteCharacters.length)
+        for (let i = 0; i < byteCharacters.length; i++) {
+          byteNumbers[i] = byteCharacters.charCodeAt(i)
+        }
+        const byteArray = new Uint8Array(byteNumbers)
+        const blob = new Blob([byteArray], { type: 'application/zip' })
 
-      // Crea un link temporaneo per avviare il download automatico dello zip
-      const link = document.createElement('a')
-      link.href = window.URL.createObjectURL(blob)
-      link.download = res.fileName || 'Esportazione_Lega.zip'
-      link.click()
-      window.URL.revokeObjectURL(link.href)
-    } else {
-      alert(res.error || 'Errore durante il download')
+        // Crea un link temporaneo per avviare il download automatico dello zip
+        const link = document.createElement('a')
+        link.href = window.URL.createObjectURL(blob)
+        link.download = res.fileName || 'Esportazione_Lega.zip'
+        link.click()
+        window.URL.revokeObjectURL(link.href)
+      } else {
+        alert(res.error || 'Errore durante il download')
+      }
+    } catch (error) {
+      console.error("Errore durante l'esportazione delle rose:", error)
+      alert(
+        error instanceof Error
+          ? error.message
+          : "Errore durante l'esportazione delle rose."
+      )
+    } finally {
+      setIsExporting(false)
     }
   }
   const isActive = (href: string) => {
@@ -82,6 +95,7 @@ export default function DashboardSidebar({
   }
   return (
     <>
+      <ReleaseNotesModal />
       {isMobileMenuOpen && (
         <div
           className="fixed inset-0 bg-black/60 z-40 md:hidden backdrop-blur-sm"
