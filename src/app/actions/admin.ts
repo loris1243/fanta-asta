@@ -14,6 +14,86 @@ export type UserProfile = {
   created_at: string
 }
 
+export type RosterImportRow = {
+  player_id: string | number
+  player_name?: string
+  role?: string
+  price?: number
+}
+
+export async function importTeamRoster(
+  teamId: string,
+  rows: RosterImportRow[],
+  options?: { replaceExisting?: boolean }
+) {
+  try {
+    if (!teamId) {
+      return { success: false, error: 'Squadra non valida.' }
+    }
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return { success: false, error: 'Nessun giocatore da importare.' }
+    }
+
+    const playerIds = Array.from(
+      new Set(rows.map((r) => String(r.player_id)).filter(Boolean))
+    )
+
+    const { data: playersData, error: playersError } = await supabaseAdmin
+      .from('players')
+      .select('*')
+      .in('id', playerIds)
+
+    if (playersError) throw playersError
+
+    const playerMap = new Map<string, any>(
+      (playersData || []).map((p) => [String(p.id), p])
+    )
+
+    if (options?.replaceExisting) {
+      const { error: deleteError } = await supabaseAdmin
+        .from('league_team_players')
+        .delete()
+        .eq('team_id', teamId)
+
+      if (deleteError) throw deleteError
+    }
+
+    const payload = rows.map((row) => {
+      const dbPlayer = playerMap.get(String(row.player_id))
+      const playerName =
+        row.player_name ||
+        dbPlayer?.name ||
+        dbPlayer?.nome ||
+        dbPlayer?.full_name ||
+        'Giocatore Sconosciuto'
+
+      return {
+        team_id: teamId,
+        player_id: row.player_id,
+        player_name: playerName,
+        role: row.role || dbPlayer?.role || null,
+        price: Number(row.price ?? 0),
+        to_release: false,
+      }
+    })
+
+    const { error: insertError } = await supabaseAdmin
+      .from('league_team_players')
+      .insert(payload)
+
+    if (insertError) throw insertError
+
+    return { success: true, importedCount: payload.length }
+  } catch (err: any) {
+    console.error('Errore durante importTeamRoster:', err)
+    return {
+      success: false,
+      error: err.message || 'Errore imprevisto durante l’importazione della rosa.',
+    }
+  }
+}
+
 export async function swapPlayerTeam(leagueTeamPlayerId: string, targetTeamId: string) {
   try {
     const { error } = await supabaseAdmin
