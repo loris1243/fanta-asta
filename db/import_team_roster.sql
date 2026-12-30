@@ -55,13 +55,14 @@ begin
   where team_id = p_team_id;
 
   insert into public.league_team_players
-    (team_id, player_id, price, player_name, role)
+    (team_id, player_id, price, player_name, role, to_release)
   select
     p_team_id,
     incoming.player_id,
     incoming.price,
     incoming.player_name,
-    incoming.role
+    incoming.role,
+    false
   from jsonb_to_recordset(p_players) as incoming(
     player_id integer,
     price integer,

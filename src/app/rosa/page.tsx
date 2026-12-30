@@ -5,6 +5,7 @@ import Link from 'next/link'
 
 import { supabase } from '../../lib/supabaseClient'
 import { getCurrentUser, logout } from '../actions/auth'
+import { setRosterPlayerToRelease } from '../actions/users'
 import DashboardSidebar from '../../components/DashboardSidebar'
 
 import {
@@ -19,6 +20,8 @@ import {
   Building2,
   LogOut,
   Gavel,
+  Flag,
+  LoaderCircle,
 } from 'lucide-react'
 
 interface UserProfile {
@@ -45,6 +48,7 @@ interface PlayerInTeam {
   team?: string
   fanta_media?: number
   is_out?: boolean
+  to_release?: boolean
 }
 
 const ROLE_ORDER: Record<string, number> = {
@@ -98,6 +102,9 @@ export default function RosaPage() {
 
   const [loading, setLoading] =
     useState(true)
+
+  const [updatingReleaseId, setUpdatingReleaseId] = useState<string | null>(null)
+  const [releaseError, setReleaseError] = useState('')
 
   const [budget, setBudget] =
     useState(500)
@@ -268,6 +275,7 @@ export default function RosaPage() {
             role,
             price,
             player_id,
+            to_release,
             players (
               team,
               fanta_media,
@@ -303,6 +311,7 @@ export default function RosaPage() {
               price: p.price,
               player_id:
                 p.player_id,
+              to_release: Boolean(p.to_release),
               team:
                 p.players?.team,
               fanta_media:
@@ -387,6 +396,30 @@ export default function RosaPage() {
     }
     return acc
   }, {} as Record<string, PlayerInTeam[]>)
+
+  const toggleReleaseStatus = async (player: PlayerInTeam) => {
+    setUpdatingReleaseId(player.id)
+    setReleaseError('')
+
+    try {
+      const result = await setRosterPlayerToRelease(player.id, !player.to_release)
+      if (!result.success) {
+        setReleaseError(result.error || 'Impossibile aggiornare il giocatore.')
+        return
+      }
+
+      setPlayers((current) =>
+        current.map((item) =>
+          item.id === player.id ? { ...item, to_release: !player.to_release } : item
+        )
+      )
+    } catch (error) {
+      console.error('Errore aggiornamento stato svincolo:', error)
+      setReleaseError('Errore durante l’aggiornamento dello stato del giocatore.')
+    } finally {
+      setUpdatingReleaseId(null)
+    }
+  }
 
   // ============================================================
   // LOADING
@@ -477,6 +510,12 @@ export default function RosaPage() {
             </p>
 
           </header>
+
+          {releaseError && (
+            <p role="alert" className="rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm text-danger">
+              {releaseError}
+            </p>
+          )}
 
           {/* STATS */}
 
@@ -777,6 +816,23 @@ export default function RosaPage() {
                                 {p.fanta_media ??
                                   '-'}
                               </p>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleReleaseStatus(p)}
+                                disabled={updatingReleaseId === p.id}
+                                aria-pressed={Boolean(p.to_release)}
+                                className={`mt-2 inline-flex items-center justify-end gap-1 text-[10px] font-bold transition disabled:cursor-wait disabled:opacity-60 ${
+                                  p.to_release ? 'text-danger' : 'text-muted hover:text-primary'
+                                }`}
+                              >
+                                {updatingReleaseId === p.id ? (
+                                  <LoaderCircle className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Flag className="h-3 w-3" />
+                                )}
+                                {p.to_release ? 'Da svincolare' : 'Segna da svincolare'}
+                              </button>
 
                             </div>
 

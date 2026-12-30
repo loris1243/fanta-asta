@@ -81,3 +81,62 @@ test('release action requires the right replacement before calling the database'
   assert.equal((await releasePlayer('record', 'repair')).refundAmount, 12)
   assert.equal(calls[1].args.p_replacement_id, null)
 })
+
+test('only the owner can mark a roster player for release', async () => {
+  const source = fs.readFileSync(path.join(root, 'src', 'app', 'actions', 'users.ts'), 'utf8')
+  const start = source.indexOf('export async function setRosterPlayerToRelease(')
+  const end = source.indexOf('\n// 3. Elimina un utente', start)
+  assert.ok(start >= 0 && end > start)
+
+  let user = null
+  let ownsTeam = false
+  let updatedValues
+  let databaseCalls = 0
+  const supabaseAdmin = {
+    from(table) {
+      databaseCalls++
+      let updated = false
+      const builder = {
+        select() { return builder },
+        update(values) {
+          updated = true
+          updatedValues = values
+          return builder
+        },
+        eq() { return builder },
+        async maybeSingle() {
+          if (table === 'league_teams') {
+            return { data: ownsTeam ? { id: 'team' } : null, error: null }
+          }
+          return {
+            data: updated ? { id: 'roster-player' } : { id: 'roster-player', team_id: 'team' },
+            error: null,
+          }
+        },
+      }
+      return builder
+    },
+  }
+  const { setRosterPlayerToRelease } = loadTypescript(
+    source.slice(start, end),
+    {
+      createServerSupabaseClient: async () => ({
+        auth: { getUser: async () => ({ data: { user }, error: null }) },
+      }),
+      supabaseAdmin,
+      revalidatePath: () => {},
+      console,
+    }
+  )
+
+  assert.equal((await setRosterPlayerToRelease('roster-player', true)).success, false)
+  assert.equal(databaseCalls, 0)
+
+  user = { id: 'owner' }
+  assert.equal((await setRosterPlayerToRelease('roster-player', true)).success, false)
+  assert.equal(updatedValues, undefined)
+
+  ownsTeam = true
+  assert.equal((await setRosterPlayerToRelease('roster-player', true)).success, true)
+  assert.equal(updatedValues.to_release, true)
+})

@@ -1,155 +1,180 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
+import { useRouter } from 'next/navigation'
+import {
+  ArrowRight,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  ShieldCheck,
+  UserRound,
+} from 'lucide-react'
 import { loginWithUsername } from '../actions/auth'
 
 export default function LoginPage() {
+  const router = useRouter()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [passwordVisible, setPasswordVisible] = useState(false)
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
     setError('')
     setLoading(true)
 
-    const res = await loginWithUsername(username, password)
+    try {
+      const result = await loginWithUsername(username, password)
 
-    if (res.success) {
-      window.location.href = '/'
-    } else {
-      setError(res.error || 'Errore durante il login')
+      if (result.success) {
+        router.push('/')
+        return
+      }
+
+      setError(result.error || 'Errore durante il login.')
+    } catch (loginError) {
+      console.error('Errore durante il login:', loginError)
+      setError('Non è stato possibile completare l’accesso. Riprova.')
+    } finally {
       setLoading(false)
     }
   }
 
   return (
-  <main className="relative min-h-screen overflow-hidden bg-background text-foreground">
-    {/* Background */}
-    <div className="absolute inset-0 overflow-hidden pointer-events-none">
-      <div className="absolute -top-40 left-1/2 h-[600px] w-[600px] -translate-x-1/2 rounded-full bg-primary/10 blur-[140px]" />
-      <div className="absolute bottom-[-200px] left-[-100px] h-[450px] w-[450px] rounded-full bg-info/10 blur-[130px]" />
-      <div className="absolute top-1/2 right-[-150px] h-[400px] w-[400px] rounded-full bg-accent/5 blur-[130px]" />
-    </div>
+    <main className="relative flex min-h-screen items-center justify-center overflow-hidden bg-background px-4 py-10 text-foreground">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div className="absolute -top-48 left-1/2 h-[620px] w-[620px] -translate-x-1/2 rounded-full bg-primary/10 blur-[150px]" />
+        <div className="absolute -bottom-48 -left-32 h-[440px] w-[440px] rounded-full bg-info/10 blur-[130px]" />
+        <div className="absolute -right-36 top-1/3 h-[420px] w-[420px] rounded-full bg-accent/5 blur-[130px]" />
+      </div>
 
-    {/* Content */}
-    <div className="relative z-10 flex min-h-screen items-center justify-center px-4 py-10">
-      <div className="w-full max-w-[420px]">
-
-        {/* Brand */}
-        <div className="mb-8 text-center">
-          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-3xl shadow-[0_0_40px_rgba(47,158,110,0.12)]">
+      <div className="relative z-10 w-full max-w-[440px]">
+        <header className="mb-8 text-center">
+          <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-primary/25 bg-primary/10 text-2xl shadow-[0_0_40px_rgba(47,158,110,0.12)]">
             ⚽
           </div>
-
-          <h1 className="text-4xl font-black tracking-tight">
+          <p className="text-4xl font-black tracking-tight text-white">
             Fanta<span className="text-primary">Asta</span>
-          </h1>
-
-          <div className="mt-2 flex items-center justify-center gap-2">
-            <span className="h-px w-8 bg-border-strong" />
-            <span className="text-[10px] font-black uppercase tracking-[0.3em] text-muted-2">
-              Live Fantasy Football
-            </span>
-            <span className="h-px w-8 bg-border-strong" />
+          </p>
+          <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-border bg-surface/70 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+            <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+            Area riservata della lega
           </div>
-        </div>
+        </header>
 
-        {/* Login Card */}
-        <div className="rounded-3xl border border-border bg-surface/80 p-6 shadow-2xl shadow-black/30 backdrop-blur-xl sm:p-8">
-
+        <section className="rounded-3xl border border-border bg-surface/90 p-6 shadow-2xl shadow-black/30 backdrop-blur-xl sm:p-8">
           <div className="mb-7">
-            <h2 className="text-xl font-black text-white">
-              Bentornato
-            </h2>
-
-            <p className="mt-1 text-sm text-muted-2">
-              Accedi per entrare nella tua lega.
+            <h1 className="text-2xl font-black tracking-tight text-white">
+              Bentornato in campo
+            </h1>
+            <p className="mt-2 text-sm leading-relaxed text-muted-2">
+              Accedi con le credenziali della tua lega per continuare.
             </p>
           </div>
 
-          {/* Error */}
           {error && (
-            <div className="mb-5 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-sm font-medium text-danger">
+            <div
+              id="login-error"
+              role="alert"
+              className="mb-5 rounded-xl border border-danger/30 bg-danger/10 px-4 py-3 text-sm font-medium text-danger"
+            >
               {error}
             </div>
           )}
 
           <form onSubmit={handleLogin} className="space-y-5">
-
-            {/* Username */}
             <div>
-              <label className="mb-2 block text-[11px] font-black uppercase tracking-wider text-muted">
+              <label
+                htmlFor="username"
+                className="mb-2 block text-xs font-bold text-muted"
+              >
                 Username
               </label>
-
               <div className="relative">
-                <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-sm text-muted-2">
-                  👤
-                </span>
-
+                <UserRound
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-2"
+                />
                 <input
+                  id="username"
+                  name="username"
                   type="text"
+                  autoComplete="username"
                   required
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Inserisci username"
-                  className="w-full rounded-xl border border-border bg-background py-3.5 pl-11 pr-4 text-sm text-white outline-none transition placeholder:text-muted-2 focus:border-primary focus:ring-2 focus:ring-primary/10"
+                  onChange={(event) => setUsername(event.target.value)}
+                  placeholder="Il tuo username"
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? 'login-error' : undefined}
+                  className="w-full rounded-xl border border-border bg-background py-3.5 pl-11 pr-4 text-sm text-white outline-none transition placeholder:text-muted-2 focus:border-primary focus:ring-2 focus:ring-primary/15"
                 />
               </div>
             </div>
 
-            {/* Password */}
             <div>
-              <label className="mb-2 block text-[11px] font-black uppercase tracking-wider text-muted">
+              <label
+                htmlFor="password"
+                className="mb-2 block text-xs font-bold text-muted"
+              >
                 Password
               </label>
-
               <div className="relative">
-                <span className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-4 text-sm text-muted-2">
-                  🔒
-                </span>
-
+                <LockKeyhole
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-2"
+                />
                 <input
-                  type="password"
+                  id="password"
+                  name="password"
+                  type={passwordVisible ? 'text' : 'password'}
+                  autoComplete="current-password"
                   required
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Inserisci password"
-                  className="w-full rounded-xl border border-border bg-background py-3.5 pl-11 pr-4 text-sm text-white outline-none transition placeholder:text-muted-2 focus:border-primary focus:ring-2 focus:ring-primary/10"
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="La tua password"
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? 'login-error' : undefined}
+                  className="w-full rounded-xl border border-border bg-background py-3.5 pl-11 pr-12 text-sm text-white outline-none transition placeholder:text-muted-2 focus:border-primary focus:ring-2 focus:ring-primary/15"
                 />
+                <button
+                  type="button"
+                  onClick={() => setPasswordVisible((visible) => !visible)}
+                  aria-label={passwordVisible ? 'Nascondi password' : 'Mostra password'}
+                  className="absolute right-3 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-muted-2 transition hover:bg-surface-hover hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  {passwordVisible ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
               </div>
             </div>
 
-            {/* Submit */}
             <button
               type="submit"
               disabled={loading}
-              className="mt-2 w-full rounded-xl bg-primary py-3.5 text-sm font-black uppercase tracking-wide text-white shadow-lg shadow-primary/20 transition hover:bg-primary-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-3.5 text-sm font-black text-white shadow-lg shadow-primary/20 transition hover:bg-primary-hover active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading ? 'Accesso in corso...' : 'Entra nella Lega'}
+              {loading ? 'Accesso in corso...' : 'Accedi alla lega'}
+              {!loading && <ArrowRight className="h-4 w-4" />}
             </button>
-
           </form>
 
-          {/* Footer */}
-          <div className="mt-7 border-t border-border pt-5 text-center">
-            <p className="text-[11px] leading-relaxed text-muted-2">
+          <footer className="mt-7 border-t border-border pt-5 text-center">
+            <p className="text-xs leading-relaxed text-muted-2">
               Le iscrizioni vengono gestite direttamente
-              dall'amministratore della lega.
+              dall&apos;amministratore della lega.
             </p>
-          </div>
+          </footer>
+        </section>
 
-        </div>
-
-        {/* Bottom label */}
         <p className="mt-6 text-center text-[10px] font-bold uppercase tracking-[0.2em] text-muted-2">
-          FantaAsta
+          FantaAsta · Live Fantasy Football
         </p>
-
       </div>
-    </div>
-  </main>
-)
+    </main>
+  )
 }

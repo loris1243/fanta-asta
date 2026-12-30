@@ -6,9 +6,19 @@ import { createClient } from '@supabase/supabase-js'
 import { revalidatePath } from 'next/cache'
 
 // Client Supabase con i permessi Admin (Service Role) per saltare l'invio delle mail
+const supabaseAdminUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+const supabaseAdminKey =
+  process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
+
+if (!supabaseAdminUrl || !supabaseAdminKey) {
+  throw new Error(
+    'Configura NEXT_PUBLIC_SUPABASE_URL e una chiave Supabase server-side.'
+  )
+}
+
 const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SECRET_KEY!
+  supabaseAdminUrl,
+  supabaseAdminKey
 )
 
 // 1. Recupera tutti i profili
@@ -125,6 +135,75 @@ export async function setUserDisabled(userId: string, disabled: boolean) {
   }
 
   revalidatePath('/admin/users')
+  return { success: true }
+}
+
+export async function setRosterPlayerToRelease(
+  rosterPlayerId: string,
+  toRelease: boolean
+) {
+  if (!rosterPlayerId || typeof toRelease !== 'boolean') {
+    return { success: false, error: 'Richiesta non valida.' }
+  }
+
+  const supabase = await createServerSupabaseClient()
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return { success: false, error: 'Devi accedere per modificare la rosa.' }
+  }
+
+  const { data: rosterPlayer, error: rosterError } = await supabaseAdmin
+    .from('league_team_players')
+    .select('id, team_id')
+    .eq('id', rosterPlayerId)
+    .maybeSingle()
+
+  if (rosterError) {
+    console.error('Errore verifica giocatore in rosa:', rosterError)
+    return { success: false, error: 'Impossibile verificare il giocatore in rosa.' }
+  }
+  if (!rosterPlayer) {
+    return { success: false, error: 'Giocatore in rosa non trovato.' }
+  }
+
+  const { data: team, error: teamError } = await supabaseAdmin
+    .from('league_teams')
+    .select('id')
+    .eq('id', rosterPlayer.team_id)
+    .eq('user_id', user.id)
+    .maybeSingle()
+
+  if (teamError) {
+    console.error('Errore verifica proprietà della squadra:', teamError)
+    return { success: false, error: 'Impossibile verificare la proprietà della squadra.' }
+  }
+  if (!team) {
+    return { success: false, error: 'Non puoi modificare la rosa di un’altra squadra.' }
+  }
+
+  const { data: updatedPlayer, error: updateError } = await supabaseAdmin
+    .from('league_team_players')
+    .update({ to_release: toRelease })
+    .eq('id', rosterPlayerId)
+    .eq('team_id', team.id)
+    .select('id')
+    .maybeSingle()
+
+  if (updateError) {
+    console.error('Errore aggiornamento stato svincolo:', updateError)
+    return { success: false, error: 'Impossibile aggiornare lo stato del giocatore.' }
+  }
+  if (!updatedPlayer) {
+    return { success: false, error: 'Il giocatore non è più presente in questa rosa.' }
+  }
+
+  revalidatePath('/rosa')
+  revalidatePath('/obiettivi')
+  revalidatePath('/admin/gestione-rose')
   return { success: true }
 }
 

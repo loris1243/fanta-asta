@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient } from '@supabase/supabase-js'
+import { requireAdmin } from '../../lib/requireAdmin'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -15,16 +16,27 @@ export type UserProfile = {
 }
 
 export type RosterImportRow = {
-  player_id: string | number
-  player_name?: string
-  role?: string
-  price?: number
+  name: string
+  team: string
+  role: 'P' | 'D' | 'C' | 'A'
+  price: number
 }
 
-export type StartNewSeasonOptions = {
-  initialBudget?: number
-  clearTargets?: boolean
-  resetSettings?: boolean
+export type RosterImportResult =
+  | {
+      success: true
+      inserted: number
+      totalCost: number
+      remainingBudget: number
+    }
+  | {
+      success: false
+      error: string
+    }
+
+export type StartNewSeasonResult = ActionResult & {
+  dryRun: boolean
+  log: string[]
 }
 
 export type ActionResult = {
@@ -345,10 +357,12 @@ export async function releasePlayer(
 
 export async function importTeamRoster(
   teamId: string,
-  rows: RosterImportRow[],
-  options?: { replaceExisting?: boolean }
-): Promise<ActionResult> {
+  rows: RosterImportRow[]
+): Promise<RosterImportResult> {
   try {
+    const admin = await requireAdmin()
+    if (!admin.ok) return { success: false, error: admin.error }
+
     if (!teamId) {
       return { success: false, error: 'Squadra non valida.' }
     }
@@ -356,57 +370,99 @@ export async function importTeamRoster(
     if (!Array.isArray(rows) || rows.length === 0) {
       return { success: false, error: 'Nessun giocatore da importare.' }
     }
-
-    const playerIds = Array.from(
-      new Set(rows.map((r) => String(r.player_id)).filter(Boolean))
-    )
+    if (
+      rows.some(
+        (row) =>
+          !row.name?.trim() ||
+          !row.team?.trim() ||
+          !['P', 'D', 'C', 'A'].includes(row.role) ||
+          !Number.isSafeInteger(row.price) ||
+          row.price < 0
+      )
+    ) {
+      return { success: false, error: 'Il CSV contiene dati non validi.' }
+    }
 
     const { data: playersData, error: playersError } = await supabaseAdmin
       .from('players')
-      .select('*')
-      .in('id', playerIds)
+      .select('id, name, team, role, is_out')
 
     if (playersError) throw playersError
 
-    const playerMap = new Map<string, any>(
-      (playersData || []).map((p) => [String(p.id), p])
-    )
+    const normalize = (value: string) =>
+      value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase()
+    const seenPlayers = new Set<string>()
+    const totalCost = rows.reduce((total, row) => total + row.price, 0)
 
-    if (options?.replaceExisting) {
-      const { error: deleteError } = await supabaseAdmin
-        .from('league_team_players')
-        .delete()
-        .eq('team_id', teamId)
-
-      if (deleteError) throw deleteError
+    if (!Number.isSafeInteger(totalCost)) {
+      return { success: false, error: 'Il costo totale della rosa non è valido.' }
     }
 
-    const payload = rows.map((row) => {
-      const dbPlayer = playerMap.get(String(row.player_id))
-      const playerName =
-        row.player_name ||
-        dbPlayer?.name ||
-        dbPlayer?.nome ||
-        dbPlayer?.full_name ||
-        'Giocatore Sconosciuto'
+    const playersToImport = rows.map((row) => {
+      const matches = (playersData || []).filter(
+        (player) =>
+          normalize(player.name || '') === normalize(row.name) &&
+          normalize(player.team || '') === normalize(row.team) &&
+          normalize(player.role || '') === normalize(row.role)
+      )
+
+      if (matches.length !== 1) {
+        throw new Error(
+          matches.length === 0
+            ? `Giocatore non trovato nel listone: ${row.name} (${row.team}, ${row.role}).`
+            : `Giocatore non univoco nel listone: ${row.name} (${row.team}, ${row.role}).`
+        )
+      }
+
+      const player = matches[0]
+      const playerId = Number(player.id)
+      if (!Number.isSafeInteger(playerId)) {
+        throw new Error(`ID non valido per il giocatore ${row.name}.`)
+      }
+      if (player.is_out) {
+        throw new Error(`${row.name} non è presente nel listone attivo.`)
+      }
+      if (seenPlayers.has(String(playerId))) {
+        throw new Error(`Il giocatore ${row.name} è presente più volte nel CSV.`)
+      }
+      seenPlayers.add(String(playerId))
 
       return {
-        team_id: teamId,
-        player_id: row.player_id,
-        player_name: playerName,
-        role: row.role || dbPlayer?.role || null,
-        price: Number(row.price ?? 0),
-        to_release: false,
+        player_id: playerId,
+        player_name: player.name,
+        role: player.role,
+        price: row.price,
       }
     })
 
-    const { error: insertError } = await supabaseAdmin
-      .from('league_team_players')
-      .insert(payload)
+    const { data: leagueSettings, error: settingsError } = await supabaseAdmin
+      .from('league_settings')
+      .select('initial_budget')
+      .limit(1)
+      .maybeSingle()
+    if (settingsError) throw settingsError
 
-    if (insertError) throw insertError
+    const remainingBudget = Number(leagueSettings?.initial_budget ?? 500) - totalCost
+    if (remainingBudget < 0) {
+      return { success: false, error: 'Il costo totale supera il budget iniziale della squadra.' }
+    }
 
-    return { success: true, importedCount: payload.length }
+    const { error: replaceError } = await supabaseAdmin.rpc(
+      'replace_league_team_roster',
+      {
+        p_team_id: teamId,
+        p_players: playersToImport,
+        p_remaining_budget: remainingBudget,
+      }
+    )
+    if (replaceError) throw replaceError
+
+    return {
+      success: true,
+      inserted: playersToImport.length,
+      totalCost,
+      remainingBudget,
+    }
   } catch (err: any) {
     console.error('Errore durante importTeamRoster:', err)
     return {
@@ -418,17 +474,32 @@ export async function importTeamRoster(
 }
 
 export async function startNewSeason(
-  options?: StartNewSeasonOptions
-): Promise<ActionResult> {
+  newLeagueName: string
+): Promise<StartNewSeasonResult> {
+  const log: string[] = []
   try {
-    const { data: leagueSettings } = await supabaseAdmin
+    const admin = await requireAdmin()
+    if (!admin.ok) {
+      return { success: false, error: admin.error, dryRun: false, log }
+    }
+
+    const leagueName = newLeagueName.trim()
+    if (!leagueName) {
+      return { success: false, error: 'Inserisci il nome della nuova lega.', dryRun: false, log }
+    }
+
+    const { data: leagueSettings, error: settingsError } = await supabaseAdmin
       .from('league_settings')
       .select('id, initial_budget')
       .limit(1)
       .maybeSingle()
+    if (settingsError) throw settingsError
+    if (!leagueSettings?.id) {
+      throw new Error('Impostazioni della lega non trovate.')
+    }
 
     const budgetToApply = Number(
-      options?.initialBudget ?? leagueSettings?.initial_budget ?? 500
+      leagueSettings?.initial_budget ?? 500
     )
 
     const { error: deleteRosterError } = await supabaseAdmin
@@ -437,6 +508,7 @@ export async function startNewSeason(
       .neq('id', '00000000-0000-0000-0000-000000000000')
 
     if (deleteRosterError) throw deleteRosterError
+    log.push('Rose svuotate.')
 
     const { error: resetTeamsError } = await supabaseAdmin
       .from('league_teams')
@@ -444,30 +516,22 @@ export async function startNewSeason(
       .neq('id', '00000000-0000-0000-0000-000000000000')
 
     if (resetTeamsError) throw resetTeamsError
+    log.push(`Budget delle squadre ripristinati a ${budgetToApply} FM.`)
 
-    if (options?.clearTargets) {
-      const { error: deleteTargetsError } = await supabaseAdmin
-        .from('user_targets')
-        .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000')
+    const { error: updateNameError } = await supabaseAdmin
+      .from('league_settings')
+      .update({ league_name: leagueName })
+      .eq('id', leagueSettings.id)
+    if (updateNameError) throw updateNameError
+    log.push(`Nome lega aggiornato a "${leagueName}".`)
 
-      if (deleteTargetsError) throw deleteTargetsError
-    }
-
-    if (options?.resetSettings && leagueSettings?.id) {
-      const { error: resetSettingsError } = await supabaseAdmin
-        .from('league_settings')
-        .update({ swap_replacement_match_price: false })
-        .eq('id', leagueSettings.id)
-
-      if (resetSettingsError) throw resetSettingsError
-    }
-
-    return { success: true }
+    return { success: true, dryRun: false, log }
   } catch (err: any) {
     console.error('Errore durante startNewSeason:', err)
     return {
       success: false,
+      dryRun: false,
+      log,
       error:
         err.message ||
         'Errore imprevisto durante l’avvio della nuova stagione.',

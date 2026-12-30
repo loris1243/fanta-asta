@@ -179,7 +179,7 @@ export default function AdminSettingsPage() {
     if (!name) return
 
     const confirmed = window.confirm(
-      `ATTENZIONE: verranno eliminati rose, aste, giocatori e squadre della lega e il nome diventerà "${name}". Tutti i dati andranno persi. Vuoi procedere?`
+      `ATTENZIONE: le rose verranno svuotate, i budget ripristinati e il nome della lega diventerà "${name}". Vuoi procedere?`
     )
     if (!confirmed) return
 
@@ -860,7 +860,7 @@ export default function AdminSettingsPage() {
                   <>
                     <p className="text-sm text-muted">
                       {seasonLog.dryRun
-                        ? 'Ambiente locale: nessuna modifica al database. Operazioni registrate:'
+                        ? 'Anteprima: nessuna modifica al database. Operazioni previste:'
                         : 'Operazioni eseguite:'}
                     </p>
                     <pre className="max-h-64 overflow-auto bg-background border border-border rounded-xl p-3 text-[11px] text-muted whitespace-pre-wrap">
