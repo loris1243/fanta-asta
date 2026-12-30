@@ -140,3 +140,62 @@ test('only the owner can mark a roster player for release', async () => {
   assert.equal((await setRosterPlayerToRelease('roster-player', true)).success, true)
   assert.equal(updatedValues.to_release, true)
 })
+
+test('roster import preserves the release flag for players already on that team', async () => {
+  const source = fs.readFileSync(path.join(root, 'src', 'app', 'actions', 'admin.ts'), 'utf8')
+  const start = source.indexOf('export async function importTeamRoster(')
+  const end = source.indexOf('\nexport async function startNewSeason(', start)
+  assert.ok(start >= 0 && end > start)
+
+  const callsByTable = new Map()
+  let insertedRoster
+  const supabaseAdmin = {
+    from(table) {
+      const callIndex = callsByTable.get(table) || 0
+      callsByTable.set(table, callIndex + 1)
+      let operation = 'select'
+      const builder = {
+        select() { operation = 'select'; return builder },
+        eq() { return builder },
+        in() { return builder },
+        limit() { return builder },
+        delete() { operation = 'delete'; return builder },
+        insert(rows) {
+          operation = 'insert'
+          if (table === 'league_team_players') insertedRoster = rows
+          return builder
+        },
+        update() { operation = 'update'; return builder },
+        async single() {
+          return { data: { budget: 50 }, error: null }
+        },
+        async maybeSingle() {
+          return { data: { initial_budget: 50 }, error: null }
+        },
+        then(resolve, reject) {
+          let data = null
+          if (table === 'players') {
+            data = [{ id: 1, name: 'Pippo', team: 'Club', role: 'A', is_out: false }]
+          } else if (table === 'league_team_players' && callIndex === 0) {
+            data = [{ player_id: 1, price: 2, player_name: 'Pippo', role: 'A', to_release: true }]
+          } else if (table === 'league_team_players' && callIndex === 1) {
+            data = [{ player_id: 1, team_id: 'team-1' }]
+          }
+          return Promise.resolve({ data, error: null }).then(resolve, reject)
+        },
+      }
+      return builder
+    },
+  }
+  const { importTeamRoster } = loadTypescript(source.slice(start, end), {
+    requireAdmin: async () => ({ ok: true }),
+    supabaseAdmin,
+    console,
+  })
+
+  const result = await importTeamRoster('team-1', [
+    { name: 'Pippo', team: 'Club', role: 'A', price: 2 },
+  ])
+  assert.equal(result.success, true)
+  assert.equal(insertedRoster[0].to_release, true)
+})

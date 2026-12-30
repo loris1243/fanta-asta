@@ -435,6 +435,33 @@ export async function importTeamRoster(
       }
     })
 
+    const playerIdsToImport = playersToImport.map((player) => player.player_id)
+    const { data: currentRoster, error: rosterError } = await supabaseAdmin
+      .from('league_team_players')
+      .select('player_id, price, player_name, role, to_release')
+      .eq('team_id', teamId)
+    if (rosterError) throw rosterError
+
+    const { data: assignedPlayers, error: assignedError } = await supabaseAdmin
+      .from('league_team_players')
+      .select('player_id, team_id')
+      .in('player_id', playerIdsToImport)
+    if (assignedError) throw assignedError
+
+    if ((assignedPlayers || []).some((player) => player.team_id !== teamId)) {
+      return {
+        success: false,
+        error: 'Uno o più giocatori sono già assegnati a un’altra squadra.',
+      }
+    }
+
+    const { data: team, error: teamError } = await supabaseAdmin
+      .from('league_teams')
+      .select('budget')
+      .eq('id', teamId)
+      .single()
+    if (teamError) throw teamError
+
     const { data: leagueSettings, error: settingsError } = await supabaseAdmin
       .from('league_settings')
       .select('initial_budget')
@@ -442,20 +469,79 @@ export async function importTeamRoster(
       .maybeSingle()
     if (settingsError) throw settingsError
 
-    const remainingBudget = Number(leagueSettings?.initial_budget ?? 500) - totalCost
+    const initialBudget = Number(leagueSettings?.initial_budget ?? 500)
+    if (!Number.isSafeInteger(initialBudget) || initialBudget < 0) {
+      return { success: false, error: 'Il budget iniziale della lega non è valido.' }
+    }
+
+    const remainingBudget = initialBudget - totalCost
     if (remainingBudget < 0) {
       return { success: false, error: 'Il costo totale supera il budget iniziale della squadra.' }
     }
 
-    const { error: replaceError } = await supabaseAdmin.rpc(
-      'replace_league_team_roster',
-      {
-        p_team_id: teamId,
-        p_players: playersToImport,
-        p_remaining_budget: remainingBudget,
-      }
+    const existingReleaseFlags = new Map(
+      (currentRoster || []).map((player) => [
+        String(player.player_id),
+        Boolean(player.to_release),
+      ])
     )
-    if (replaceError) throw replaceError
+    const rosterToImport = playersToImport.map((player) => ({
+      ...player,
+      team_id: teamId,
+      to_release: existingReleaseFlags.get(String(player.player_id)) ?? false,
+    }))
+    const previousRoster = (currentRoster || []).map((player) => ({
+      ...player,
+      team_id: teamId,
+    }))
+    const previousBudget = Number(team.budget)
+    let rosterWasReplaced = false
+
+    try {
+      const { error: deleteError } = await supabaseAdmin
+        .from('league_team_players')
+        .delete()
+        .eq('team_id', teamId)
+      if (deleteError) throw deleteError
+      rosterWasReplaced = true
+
+      const { error: insertError } = await supabaseAdmin
+        .from('league_team_players')
+        .insert(rosterToImport)
+      if (insertError) throw insertError
+
+      const { error: budgetError } = await supabaseAdmin
+        .from('league_teams')
+        .update({ budget: remainingBudget })
+        .eq('id', teamId)
+      if (budgetError) throw budgetError
+    } catch (error) {
+      if (rosterWasReplaced) {
+        const { error: rollbackDeleteError } = await supabaseAdmin
+          .from('league_team_players')
+          .delete()
+          .eq('team_id', teamId)
+        if (rollbackDeleteError) {
+          console.error('Errore durante il ripristino della rosa:', rollbackDeleteError)
+        } else if (previousRoster.length > 0) {
+          const { error: rollbackRosterError } = await supabaseAdmin
+            .from('league_team_players')
+            .insert(previousRoster)
+          if (rollbackRosterError) {
+            console.error('Errore durante il ripristino della rosa:', rollbackRosterError)
+          }
+        }
+
+        const { error: rollbackBudgetError } = await supabaseAdmin
+          .from('league_teams')
+          .update({ budget: previousBudget })
+          .eq('id', teamId)
+        if (rollbackBudgetError) {
+          console.error('Errore durante il ripristino del budget:', rollbackBudgetError)
+        }
+      }
+      throw error
+    }
 
     return {
       success: true,
