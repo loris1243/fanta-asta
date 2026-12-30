@@ -6,12 +6,6 @@ import { swapPlayersBetweenTeams, releasePlayer } from '../../../app/actions/adm
 import { getCurrentUser, logout } from '../../actions/auth'
 import { ArrowLeftRight, Shield, AlertCircle, CheckCircle2, UserMinus, Search } from 'lucide-react'
 import DashboardSidebar from '../../../components/DashboardSidebar'
-import {
-  areReleaseRefundSettingsValid,
-  calculateReleaseRefund,
-  type ReleaseRefundSettings,
-  type ReleaseType,
-} from '../../../lib/releaseRefund'
 
 interface UserProfile {
   id: string
@@ -23,18 +17,19 @@ interface UserProfile {
 type TeamRosterItem = {
   id: string
   price: number
+  to_release?: boolean
   players: {
     id: string
     name: string
     team: string
     role: string
-    is_out: boolean
   } | null
 }
 
 type TeamWithRoster = {
   id: string
   name: string
+  budget?: number
   roster: TeamRosterItem[]
   groupedRoster: Record<string, TeamRosterItem[]>
 }
@@ -58,19 +53,17 @@ export default function GestioneRosePage() {
 
   const [modalType, setModalType] = useState<'swap' | 'release' | null>(null)
   const [selectedItem, setSelectedItem] = useState<{ item: TeamRosterItem; fromTeamId: string } | null>(null)
-  
+
   const [targetTeamId, setTargetTeamId] = useState('')
   const [targetTeamPlayerId, setTargetTeamPlayerId] = useState('')
-  
-  const [releaseType, setReleaseType] = useState<ReleaseType | ''>('')
-  
-  // Stati per l'Autocomplete del giocatore svincolato
+
+  const [releaseActionType, setReleaseActionType] = useState<'refund' | 'swap'>('refund')
   const [freePlayerSearch, setFreePlayerSearch] = useState('')
   const [selectedFreePlayer, setSelectedFreePlayer] = useState<FreePlayer | null>(null)
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
   const dropdownRef = useRef<HTMLDivElement>(null)
 
-  const [refundSettings, setRefundSettings] = useState<ReleaseRefundSettings | null>(null)
+  const [swapReplacementMatchPrice, setSwapReplacementMatchPrice] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [feedback, setFeedback] = useState<{ success?: string; error?: string } | null>(null)
 
@@ -78,7 +71,6 @@ export default function GestioneRosePage() {
     await logout()
   }
 
-  // Chiudi il menu a tendina se si clicca fuori
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -97,86 +89,79 @@ export default function GestioneRosePage() {
 
       const { data: teamsData, error: teamsError } = await supabase
         .from('league_teams')
-        .select('id, name')
+        .select('id, name, budget')
         .order('name')
 
       if (teamsError) throw teamsError
 
-      const { data: assignedData, error: assignedError } = await supabase
+      const { data: assignedData } = await supabase
         .from('league_team_players')
         .select('player_id')
 
-      if (assignedError) throw assignedError
       const assignedIds = new Set((assignedData || []).map((row) => row.player_id))
 
       const { data: allPlayersData, error: apError } = await supabase
         .from('players')
-        .select('id, name, team, role, is_out')
+        .select('id, name, team, role')
         .order('name')
 
       if (apError) throw apError
 
-      const unassigned = (allPlayersData || []).filter((p) => !p.is_out && !assignedIds.has(p.id))
-      setFreePlayers(unassigned)
+      setFreePlayers((allPlayersData || []).filter((p) => !assignedIds.has(p.id)))
 
-      const { data: leagueSettingsData, error: settingsError } = await supabase
+      const { data: leagueSettingsData } = await supabase
         .from('league_settings')
-        .select('release_in_list_percentage, release_in_list_rounding, release_in_list_minimum, release_out_list_percentage, release_out_list_rounding, release_out_list_minimum')
-        .eq('id', 1)
+        .select('swap_replacement_match_price')
         .single()
 
-      if (settingsError || !leagueSettingsData || !areReleaseRefundSettingsValid(leagueSettingsData)) {
-        console.error('Errore caricamento impostazioni svincoli:', settingsError)
-        setRefundSettings(null)
-        setFeedback({ error: 'Impossibile caricare le impostazioni svincoli. Verifica la migrazione db/release_players.sql.' })
-      } else {
-        setRefundSettings(leagueSettingsData)
-      }
+      setSwapReplacementMatchPrice(Boolean(leagueSettingsData?.swap_replacement_match_price))
 
-      const teamsWithRostersPromises = teamsData.map(async (team) => {
-        const { data: rosterData, error: rosterError } = await supabase
-          .from('league_team_players')
-          .select(`
-            id,
-            price,
-            players (
+      const resolvedTeams = await Promise.all(
+        (teamsData || []).map(async (team) => {
+          const { data: rosterData } = await supabase
+            .from('league_team_players')
+            .select(`
               id,
-              name,
-              team,
-              role,
-              is_out
-            )
-          `)
-          .eq('team_id', team.id)
+              price,
+              to_release,
+              players (
+                id,
+                name,
+                team,
+                role
+              )
+            `)
+            .eq('team_id', team.id)
 
-        if (rosterError) throw rosterError
-        const formattedRoster: TeamRosterItem[] = (rosterData || []).map((item: any) => ({
-          id: item.id,
-          price: item.price,
-          players: Array.isArray(item.players) ? (item.players[0] || null) : (item.players || null)
-        }))
+          const formattedRoster: TeamRosterItem[] = (rosterData || []).map((item: any) => ({
+            id: item.id,
+            price: item.price,
+            to_release: Boolean(item.to_release),
+            players: Array.isArray(item.players) ? item.players[0] || null : item.players || null,
+          }))
 
-        formattedRoster.sort((a, b) => {
-          const nameA = a.players?.name || ''
-          const nameB = b.players?.name || ''
-          return nameA.localeCompare(nameB)
+          formattedRoster.sort((a, b) =>
+            (a.players?.name || '').localeCompare(b.players?.name || '')
+          )
+
+          const groupedRoster = formattedRoster.reduce((acc: Record<string, TeamRosterItem[]>, item) => {
+            const role = item.players?.role || 'Senza Ruolo'
+            if (!acc[role]) acc[role] = []
+            acc[role].push(item)
+            return acc
+          }, {})
+
+          return {
+            ...team,
+            roster: formattedRoster,
+            groupedRoster,
+          }
         })
+      )
 
-        const groupedRoster = formattedRoster.reduce((acc: Record<string, TeamRosterItem[]>, item) => {
-          const role = item.players?.role || 'Senza Ruolo'
-          if (!acc[role]) acc[role] = []
-          acc[role].push(item)
-          return acc
-        }, {})
-
-        return { ...team, roster: formattedRoster, groupedRoster }
-      })
-
-      const resolvedTeams = await Promise.all(teamsWithRostersPromises)
       setTeams(resolvedTeams)
     } catch (err) {
       console.error('Errore nel caricamento:', err)
-      setFeedback({ error: 'Impossibile caricare le rose. Riprova.' })
     } finally {
       setLoading(false)
     }
@@ -188,67 +173,54 @@ export default function GestioneRosePage() {
 
   const handleActionSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    
-    if (!selectedItem) {
-      console.log("Errore: selectedItem mancante")
-      return
-    }
+    if (!selectedItem) return
 
     setIsSubmitting(true)
     setFeedback(null)
 
     try {
       if (modalType === 'swap') {
-        if (!targetTeamId || !targetTeamPlayerId) {
-          console.log("Errore: dati scambio mancanti")
-          setIsSubmitting(false)
-          return
-        }
+        if (!targetTeamId || !targetTeamPlayerId) return
         if (selectedItem.fromTeamId === targetTeamId) {
           setFeedback({ error: 'La squadra di destinazione è uguale a quella attuale!' })
-          setIsSubmitting(false)
           return
         }
 
-        console.log("Chiamata a swapPlayersBetweenTeams...")
         const res = await swapPlayersBetweenTeams(selectedItem.item.id, targetTeamPlayerId)
-        console.log("Risposta swap:", res)
-
         if (res.success) {
-          setFeedback({ success: 'Scambio effettuato con successo!' })
+          setFeedback({ success: 'Scambio effettuato e residui aggiornati!' })
           setSelectedItem(null)
+          setModalType(null)
           await fetchData()
         } else {
           setFeedback({ error: res.error || 'Errore durante lo scambio.' })
         }
       } else if (modalType === 'release') {
-        if (!releaseType || (releaseType === 'ordinary' && !selectedFreePlayer)) {
-          setFeedback({ error: 'Seleziona il tipo di svincolo e, se necessario, il rimpiazzo.' })
+        if (releaseActionType === 'swap' && !selectedFreePlayer) {
+          setFeedback({ error: 'Seleziona un giocatore svincolato dall’autocomplete.' })
           return
         }
 
         const res = await releasePlayer(
-          selectedItem.item.id, 
-          releaseType,
-          releaseType === 'ordinary' ? selectedFreePlayer?.id : undefined
+          selectedItem.item.id,
+          releaseActionType,
+          releaseActionType === 'swap' ? selectedFreePlayer?.id : undefined
         )
-        console.log("Risposta release:", res)
 
         if (res.success) {
           setFeedback({
-            success: releaseType === 'repair'
-              ? `Giocatore svincolato per la riparazione. Rimborso: ${res.refundAmount} FM.`
-              : 'Giocatore svincolato e rimpiazzato. Il budget resta invariato.',
+            success:
+              releaseActionType === 'refund'
+                ? 'Giocatore svincolato con rimborso!'
+                : 'Giocatore svincolato e rimpiazzato con successo!',
           })
           setSelectedItem(null)
+          setModalType(null)
           await fetchData()
         } else {
           setFeedback({ error: res.error || 'Errore durante lo svincolo.' })
         }
       }
-    } catch (err) {
-      console.error("Eccezione catturata nel submit:", err)
-      setFeedback({ error: 'Errore imprevisto durante l\'operazione.' })
     } finally {
       setIsSubmitting(false)
     }
@@ -263,33 +235,26 @@ export default function GestioneRosePage() {
   }
 
   const currentRoleFilter = selectedItem?.item.players?.role
-  
-  // Filtro per l'Autocomplete degli svincolati dello stesso ruolo
-  const filteredFreePlayers = freePlayers.filter(p => {
+  const filteredFreePlayers = freePlayers.filter((p) => {
     const matchesRole = p.role?.toLowerCase() === currentRoleFilter?.toLowerCase()
-    const matchesSearch = p.name.toLowerCase().includes(freePlayerSearch.toLowerCase()) || 
-                          p.team.toLowerCase().includes(freePlayerSearch.toLowerCase())
+    const q = freePlayerSearch.trim().toLowerCase()
+    const matchesSearch =
+      !q || p.name.toLowerCase().includes(q) || p.team.toLowerCase().includes(q)
     return matchesRole && matchesSearch
   })
 
-  const targetTeamData = teams.find(t => t.id === targetTeamId)
+  const targetTeamData = teams.find((t) => t.id === targetTeamId)
   const filteredTargetTeamPlayers = (targetTeamData?.roster || []).filter(
-    item => item.players?.role?.toLowerCase() === currentRoleFilter?.toLowerCase()
+    (item) => item.players?.role?.toLowerCase() === currentRoleFilter?.toLowerCase()
   )
 
-  const refundAmount = selectedItem && refundSettings
-    ? calculateReleaseRefund(
-        selectedItem.item.price,
-        selectedItem.item.players?.is_out ?? false,
-        refundSettings
-      )
-    : null
+  const replacementPrice = swapReplacementMatchPrice ? (selectedItem?.item.price ?? 1) : 1
 
   const roleOrder: Record<string, number> = {
-    'P': 1, 'Portiere': 1, 'portiere': 1,
-    'D': 2, 'Difensore': 2, 'difensore': 2,
-    'C': 3, 'Centrocampista': 3, 'centrocampista': 3,
-    'A': 4, 'Attaccante': 4, 'attaccante': 4,
+    P: 1, Portiere: 1, portiere: 1,
+    D: 2, Difensore: 2, difensore: 2,
+    C: 3, Centrocampista: 3, centrocampista: 3,
+    A: 4, Attaccante: 4, attaccante: 4,
   }
 
   return (
@@ -311,42 +276,58 @@ export default function GestioneRosePage() {
             Gestione Rose e Svincoli
           </h1>
           <p className="text-sm text-muted">
-            Effettua scambi diretti tra rose o gestisci gli svincoli con rimpiazzo.
+            Effettua scambi diretti tra rose (con conguaglio sui residui) o gestisci gli svincoli.
           </p>
         </div>
 
         {feedback && (
-          <div className={`p-4 rounded-xl flex items-center gap-3 text-sm font-semibold ${
-            feedback.success ? 'bg-success/10 text-success border border-success/20' : 'bg-danger/10 text-danger border border-danger/20'
-          }`}>
-            {feedback.success ? <CheckCircle2 className="w-5 h-5 shrink-0" /> : <AlertCircle className="w-5 h-5 shrink-0" />}
+          <div
+            className={`p-4 rounded-xl flex items-center gap-3 text-sm font-semibold ${
+              feedback.success
+                ? 'bg-success/10 text-success border border-success/20'
+                : 'bg-danger/10 text-danger border border-danger/20'
+            }`}
+          >
+            {feedback.success ? (
+              <CheckCircle2 className="w-5 h-5 shrink-0" />
+            ) : (
+              <AlertCircle className="w-5 h-5 shrink-0" />
+            )}
             <span>{feedback.success || feedback.error}</span>
           </div>
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {teams.map((team) => {
-            const sortedRoles = Object.keys(team.groupedRoster || {}).sort((a, b) => {
-              const orderA = roleOrder[a] || 99
-              const orderB = roleOrder[b] || 99
-              return orderA - orderB
-            })
+            const sortedRoles = Object.keys(team.groupedRoster || {}).sort(
+              (a, b) => (roleOrder[a] || 99) - (roleOrder[b] || 99)
+            )
 
             return (
-              <div key={team.id} className="bg-surface border border-border rounded-2xl p-5 shadow-xl flex flex-col justify-between">
+              <div
+                key={team.id}
+                className="bg-surface border border-border rounded-2xl p-5 shadow-xl flex flex-col justify-between"
+              >
                 <div>
                   <div className="flex items-center justify-between pb-3 mb-4 border-b border-border">
-                    <h2 className="font-bold text-white text-base flex items-center gap-2">
-                      <Shield className="w-4 h-4 text-role-d" />
-                      {team.name}
-                    </h2>
+                    <div>
+                      <h2 className="font-bold text-white text-base flex items-center gap-2">
+                        <Shield className="w-4 h-4 text-role-d" />
+                        {team.name}
+                      </h2>
+                      {typeof team.budget === 'number' && (
+                        <p className="text-[11px] text-muted mt-0.5">Residuo: {team.budget} FM</p>
+                      )}
+                    </div>
                     <span className="text-xs font-semibold px-2.5 py-1 bg-surface-elevated text-muted rounded-lg">
                       {team.roster.length} giocatori
                     </span>
                   </div>
 
                   {team.roster.length === 0 ? (
-                    <p className="text-xs text-muted-2 italic py-4 text-center">Nessun giocatore in rosa</p>
+                    <p className="text-xs text-muted-2 italic py-4 text-center">
+                      Nessun giocatore in rosa
+                    </p>
                   ) : (
                     <div className="space-y-4 max-h-80 overflow-y-auto pr-1">
                       {sortedRoles.map((role) => {
@@ -358,14 +339,24 @@ export default function GestioneRosePage() {
                             </div>
 
                             {items.map((item) => (
-                              <div 
+                              <div
                                 key={item.id}
                                 className="flex items-center justify-between p-2.5 bg-surface-elevated/50 hover:bg-surface-elevated rounded-xl transition-all text-xs"
                               >
                                 <div className="min-w-0 pr-2">
-                                  <p className="font-bold text-white truncate">{item.players?.name}</p>
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="font-bold text-white truncate">
+                                      {item.players?.name}
+                                    </p>
+                                    {item.to_release && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-danger/15 text-danger border border-danger/30 shrink-0">
+                                        Da svincolare
+                                      </span>
+                                    )}
+                                  </div>
                                   <p className="text-[10px] text-muted uppercase tracking-wider">
-                                    {item.players?.team} • <span className="text-primary font-semibold">{item.price} FM</span>
+                                    {item.players?.team} •{' '}
+                                    <span className="text-primary font-semibold">{item.price} FM</span>
                                   </p>
                                 </div>
 
@@ -389,7 +380,7 @@ export default function GestioneRosePage() {
                                     onClick={() => {
                                       setSelectedItem({ item, fromTeamId: team.id })
                                       setModalType('release')
-                                      setReleaseType('')
+                                      setReleaseActionType('refund')
                                       setSelectedFreePlayer(null)
                                       setFreePlayerSearch('')
                                       setFeedback(null)
@@ -415,22 +406,21 @@ export default function GestioneRosePage() {
 
         {selectedItem && modalType && (
           <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div className="bg-surface border border-border rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-5 animate-in fade-in zoom-in duration-200">
+            <div className="bg-surface border border-border rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-5">
               <div>
                 <h3 className="text-lg font-bold text-white">
                   {modalType === 'swap' ? 'Scambio tra Squadre' : 'Gestione Svincolo'}
                 </h3>
                 <p className="text-xs text-muted mt-1">
-                  Giocatore in uscita: <span className="text-white font-semibold">{selectedItem.item.players?.name}</span> ({selectedItem.item.players?.role})
+                  Giocatore in uscita:{' '}
+                  <span className="text-white font-semibold">{selectedItem.item.players?.name}</span>{' '}
+                  ({selectedItem.item.players?.role})
                 </p>
               </div>
 
               <form onSubmit={handleActionSubmit} className="space-y-4">
                 {modalType === 'swap' ? (
                   <div className="space-y-3">
-                    <p className="text-xs text-muted">
-                      I giocatori mantengono il proprio costo d’acquisto; i budget residui non cambiano.
-                    </p>
                     <div>
                       <label className="block text-xs font-semibold text-muted uppercase tracking-wider mb-2">
                         1. Seleziona Squadra Destinataria
@@ -444,7 +434,9 @@ export default function GestioneRosePage() {
                         required
                         className="w-full bg-surface-elevated border border-border text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-primary"
                       >
-                        <option value="" disabled>Seleziona squadra...</option>
+                        <option value="" disabled>
+                          Seleziona squadra...
+                        </option>
                         {teams
                           .filter((t) => t.id !== selectedItem.fromTeamId)
                           .map((t) => (
@@ -466,9 +458,13 @@ export default function GestioneRosePage() {
                           required
                           className="w-full bg-surface-elevated border border-border text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-primary"
                         >
-                          <option value="" disabled>Seleziona giocatore da ricevere...</option>
+                          <option value="" disabled>
+                            Seleziona giocatore da ricevere...
+                          </option>
                           {filteredTargetTeamPlayers.length === 0 ? (
-                            <option disabled value="">Nessun giocatore di questo ruolo in questa squadra</option>
+                            <option disabled value="">
+                              Nessun giocatore di questo ruolo in questa squadra
+                            </option>
                           ) : (
                             filteredTargetTeamPlayers.map((tp) => (
                               <option key={tp.id} value={tp.id}>
@@ -489,62 +485,45 @@ export default function GestioneRosePage() {
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
-                          onClick={() => {
-                            setReleaseType('repair')
-                            setSelectedFreePlayer(null)
-                            setFeedback(null)
-                          }}
+                          onClick={() => setReleaseActionType('refund')}
                           className={`py-2 px-3 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                            releaseType === 'repair'
-                              ? 'bg-danger/20 border-danger text-danger-hover' 
+                            releaseActionType === 'refund'
+                              ? 'bg-danger/20 border-danger text-danger-hover'
                               : 'bg-surface-elevated border-border text-muted'
                           }`}
                         >
-                          Asta di riparazione
+                          Solo Rimborso ({selectedItem.item.price} FM)
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setReleaseType('ordinary')
-                            setSelectedFreePlayer(null)
-                            setFeedback(null)
-                          }}
+                          onClick={() => setReleaseActionType('swap')}
                           className={`py-2 px-3 text-xs font-semibold rounded-xl border transition-all cursor-pointer ${
-                            releaseType === 'ordinary'
-                              ? 'bg-primary/20 border-primary text-primary-hover' 
+                            releaseActionType === 'swap'
+                              ? 'bg-primary/20 border-primary text-primary-hover'
                               : 'bg-surface-elevated border-border text-muted'
                           }`}
                         >
-                          Fuori sessione
+                          Svincolo + Rimpiazzo ({replacementPrice} FM)
                         </button>
                       </div>
-                      {releaseType === 'repair' && (
-                        <p className="mt-2 text-[10px] leading-relaxed text-muted-2">
-                          {refundAmount === null
-                            ? 'Impostazioni rimborso non disponibili.'
-                            : `Rimborso previsto: ${refundAmount} FM. Il rimpiazzo si acquista all’asta.`}
-                        </p>
-                      )}
-                      {releaseType === 'ordinary' && (
-                        <p className="mt-2 text-[10px] leading-relaxed text-muted-2">
-                          Rimpiazzo obbligatorio a {selectedItem.item.price} FM; il budget resta invariato.
-                        </p>
-                      )}
                     </div>
 
-                    {releaseType === 'ordinary' && (
+                    {releaseActionType === 'swap' && (
                       <div className="space-y-2 relative" ref={dropdownRef}>
                         <label className="block text-xs font-semibold text-muted uppercase tracking-wider">
                           Cerca Nuovo Giocatore ({currentRoleFilter})
                         </label>
-                        
-                        {/* Input Autocomplete */}
+
                         <div className="relative">
                           <Search className="absolute left-3 top-3 w-4 h-4 text-muted" />
                           <input
                             type="text"
                             placeholder="Digita il nome del giocatore..."
-                            value={selectedFreePlayer ? `${selectedFreePlayer.name} (${selectedFreePlayer.team})` : freePlayerSearch}
+                            value={
+                              selectedFreePlayer
+                                ? `${selectedFreePlayer.name} (${selectedFreePlayer.team})`
+                                : freePlayerSearch
+                            }
                             onChange={(e) => {
                               setSelectedFreePlayer(null)
                               setFreePlayerSearch(e.target.value)
@@ -555,11 +534,12 @@ export default function GestioneRosePage() {
                           />
                         </div>
 
-                        {/* Dropdown dei risultati filtrati */}
                         {isDropdownOpen && (
                           <div className="absolute left-0 right-0 mt-1 bg-surface-elevated border border-border rounded-xl shadow-2xl max-h-48 overflow-y-auto z-50">
                             {filteredFreePlayers.length === 0 ? (
-                              <div className="p-3 text-xs text-muted text-center">Nessun giocatore trovato</div>
+                              <div className="p-3 text-xs text-muted text-center">
+                                Nessun giocatore trovato
+                              </div>
                             ) : (
                               filteredFreePlayers.map((fp) => (
                                 <div
@@ -583,20 +563,24 @@ export default function GestioneRosePage() {
                   </div>
                 )}
 
-                {feedback?.error && (
-                  <p role="alert" className="text-xs text-danger">{feedback.error}</p>
-                )}
                 <div className="flex items-center justify-end gap-3 pt-2">
                   <button
                     type="button"
-                    onClick={() => setSelectedItem(null)}
+                    onClick={() => {
+                      setSelectedItem(null)
+                      setModalType(null)
+                    }}
                     className="px-4 py-2 rounded-xl text-sm font-semibold text-muted hover:bg-surface-elevated transition-all cursor-pointer"
                   >
                     Annulla
                   </button>
                   <button
                     type="submit"
-                    disabled={isSubmitting || (modalType === 'swap' && (!targetTeamId || !targetTeamPlayerId)) || (modalType === 'release' && (!releaseType || (releaseType === 'ordinary' && !selectedFreePlayer) || (releaseType === 'repair' && !refundSettings)))}
+                    disabled={
+                      isSubmitting ||
+                      (modalType === 'swap' && (!targetTeamId || !targetTeamPlayerId)) ||
+                      (modalType === 'release' && releaseActionType === 'swap' && !selectedFreePlayer)
+                    }
                     className="px-4 py-2 rounded-xl text-sm font-semibold bg-primary hover:bg-primary-hover text-white shadow-lg shadow-primary/20 transition-all disabled:opacity-50 cursor-pointer"
                   >
                     {isSubmitting ? 'Elaborazione...' : 'Conferma'}

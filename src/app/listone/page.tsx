@@ -1,24 +1,13 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import Link from 'next/link'
 import {
   Search,
-  Loader2,
   ChevronLeft,
   ChevronRight,
   RotateCcw,
   Target,
-  LayoutDashboard,
-  Shield,
   ClipboardList,
-  Inbox,
-  Users,
-  Settings,
-  ScrollText,
-  Building2,
-  LogOut,
-  Gavel,
   Wallet,
 } from 'lucide-react'
 
@@ -40,7 +29,6 @@ interface Player {
   team: string
   quotation: number
   fanta_media: number
-  pgv: number
   fvm: number
   is_out: boolean
 }
@@ -57,49 +45,27 @@ interface TeamData {
 export default function ListonePage() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [user, setUser] = useState<UserProfile | null>(null)
-
-  const [team, setTeam] = useState<{
-    id?: string
-    name: string
-    logo_url?: string
-  }>({
-    name: 'Nessuna squadra associata',
-  })
-
   const [remainingBudget, setRemainingBudget] = useState(500)
 
   const [players, setPlayers] = useState<Player[]>([])
   const [targetIds, setTargetIds] = useState<string[]>([])
   const [playerAssignedTeams, setPlayerAssignedTeams] = useState<Record<string, string>>({})
-
   const [teams, setTeams] = useState<TeamData[]>([])
 
   const [loading, setLoading] = useState(true)
-
   const [searchTerm, setSearchTerm] = useState('')
   const [roleFilter, setRoleFilter] = useState('TUTTI')
   const [teamFilter, setTeamFilter] = useState('TUTTE')
-  const [minPgv, setMinPgv] = useState('')
-  const [maxPgv, setMaxPgv] = useState('')
   const [showOnlyFree, setShowOnlyFree] = useState(false)
-
   const [availableTeams, setAvailableTeams] = useState<string[]>([])
 
   const [currentPage, setCurrentPage] = useState(1)
   const [itemsPerPage, setItemsPerPage] = useState(20)
-
   const [isSidebarOpen, setIsSidebarOpen] = useState(true)
-
-  /*
-   * --------------------------------------------------------------
-   * CARICAMENTO DATI
-   * --------------------------------------------------------------
-   */
 
   useEffect(() => {
     async function loadData() {
       const currentUser = await getCurrentUser()
-
       if (!currentUser) {
         setLoading(false)
         return
@@ -107,66 +73,31 @@ export default function ListonePage() {
 
       setUser(currentUser)
 
-      /*
-       * ----------------------------------------------------------
-       * SQUADRA UTENTE E BUDGET
-       * ----------------------------------------------------------
-       */
-
       try {
-        const { data: teamData, error: teamError } = await supabase
+        const { data: teamData } = await supabase
           .from('league_teams')
-          .select('id, name, logo_url, budget')
+          .select('id, name, logo_url')
           .eq('user_id', currentUser.id)
           .maybeSingle()
 
         if (teamData) {
-          setTeam({
-            id: teamData.id,
-            name: teamData.name,
-            logo_url: teamData.logo_url,
-          })
-
           const { data: settings } = await supabase
             .from('league_settings')
             .select('initial_budget')
             .maybeSingle()
 
-          const initialBudget =
-            settings?.initial_budget ??
-            currentUser.budget ??
-            500
-
+          const initialBudget = settings?.initial_budget ?? currentUser.budget ?? 500
           const { data: boughtPlayers } = await supabase
             .from('league_team_players')
             .select('price')
             .eq('team_id', teamData.id)
 
-          const totalSpent =
-            boughtPlayers?.reduce(
-              (acc, player) =>
-                acc + (player.price || 0),
-              0
-            ) ?? 0
-
-          setRemainingBudget(
-            typeof teamData.budget === 'number'
-              ? teamData.budget
-              : Math.max(
-                  initialBudget - totalSpent,
-                  0
-                )
-          )
+          const totalSpent = boughtPlayers?.reduce((acc, p) => acc + (p.price || 0), 0) ?? 0
+          setRemainingBudget(Math.max(initialBudget - totalSpent, 0))
         }
       } catch (error) {
         console.error('Errore caricamento squadra:', error)
       }
-
-      /*
-       * ----------------------------------------------------------
-       * OBIETTIVI
-       * ----------------------------------------------------------
-       */
 
       try {
         const { data: targets } = await supabase
@@ -175,22 +106,11 @@ export default function ListonePage() {
           .eq('user_id', currentUser.id)
 
         if (targets) {
-          setTargetIds(
-            targets.map(
-              (target: { player_id: string }) =>
-                target.player_id
-            )
-          )
+          setTargetIds(targets.map((t: { player_id: string }) => t.player_id))
         }
       } catch (error) {
         console.error('Errore caricamento obiettivi:', error)
       }
-
-      /*
-       * ----------------------------------------------------------
-       * GIOCATORI ASSEGNATI ALLE SQUADRE DI LEGA
-       * ----------------------------------------------------------
-       */
 
       try {
         const { data: assignedData } = await supabase
@@ -200,12 +120,10 @@ export default function ListonePage() {
         if (assignedData) {
           const map: Record<string, string> = {}
           assignedData.forEach((item: any) => {
-            const teamName = Array.isArray(item.league_teams) 
-              ? item.league_teams[0]?.name 
+            const teamName = Array.isArray(item.league_teams)
+              ? item.league_teams[0]?.name
               : item.league_teams?.name
-            if (teamName) {
-              map[item.player_id] = teamName
-            }
+            if (teamName) map[item.player_id] = teamName
           })
           setPlayerAssignedTeams(map)
         }
@@ -213,54 +131,37 @@ export default function ListonePage() {
         console.error('Errore caricamento assegnazioni:', error)
       }
 
-      await loadTeams()
-      await loadPlayers()
-
-      setLoading(false)
-    }
-
-    async function loadTeams() {
-      const { data } = await supabase
+      const { data: teamsRows } = await supabase
         .from('teams')
         .select('id, name, alias, color, colors')
         .order('name', { ascending: true })
 
-      if (data) {
+      if (teamsRows) {
         setTeams(
-          data.map((team) => ({
-            id: team.id,
-            name: team.name,
-            alias: team.alias,
-            color: team.color,
-            colors: Array.isArray(team.colors)
-              ? team.colors
-              : undefined,
+          teamsRows.map((t) => ({
+            id: t.id,
+            name: t.name,
+            alias: t.alias,
+            color: t.color,
+            colors: Array.isArray(t.colors) ? t.colors : undefined,
           }))
         )
       }
-    }
 
-    async function loadPlayers() {
-      const { data } = await supabase
+      const { data: playersRows } = await supabase
         .from('players')
         .select('*')
         .order('name', { ascending: true })
 
-      if (data) {
-        setPlayers(data)
-
+      if (playersRows) {
+        setPlayers(playersRows)
         const playerTeams = Array.from(
-          new Set(
-            data
-              .map((player: Player) => player.team)
-              .filter(Boolean)
-          )
+          new Set(playersRows.map((p: Player) => p.team).filter(Boolean))
         ) as string[]
-
-        setAvailableTeams(
-          playerTeams.sort((a, b) => a.localeCompare(b))
-        )
+        setAvailableTeams(playerTeams.sort((a, b) => a.localeCompare(b)))
       }
+
+      setLoading(false)
     }
 
     loadData()
@@ -268,42 +169,26 @@ export default function ListonePage() {
 
   const getTeamData = (playerTeam: string): TeamData | undefined => {
     if (!playerTeam) return undefined
-    const normalizedPlayerTeam = playerTeam.trim().toLowerCase()
-    return teams.find(
-      (team) =>
-        team.alias?.trim().toLowerCase() ===
-        normalizedPlayerTeam
-    ) ?? teams.find(
-      (team) =>
-        team.name.trim().toLowerCase() ===
-        normalizedPlayerTeam
-    )
+    const normalized = playerTeam.trim().toLowerCase()
+    return teams.find((t) => t.alias?.trim().toLowerCase() === normalized)
   }
 
   const getTeamColors = (teamData?: TeamData): string[] => {
     if (!teamData) return ['#334155']
-    if (Array.isArray(teamData.colors) && teamData.colors.length > 0) {
-      return teamData.colors
-    }
+    if (Array.isArray(teamData.colors) && teamData.colors.length > 0) return teamData.colors
     if (teamData.color) return [teamData.color]
     return ['#334155']
   }
 
-  const TeamFlag = ({
-    teamData,
-    playerTeam,
-  }: {
-    teamData?: TeamData
-    playerTeam: string
-  }) => {
+  const TeamFlag = ({ teamData, playerTeam }: { teamData?: TeamData; playerTeam: string }) => {
     const colors = getTeamColors(teamData)
     const background =
       colors.length === 1
         ? colors[0]
         : `linear-gradient(90deg, ${colors
             .map(
-              (color, index) =>
-                `${color} ${(index / colors.length) * 100}%, ${color} ${((index + 1) / colors.length) * 100}%`
+              (color, i) =>
+                `${color} ${(i / colors.length) * 100}%, ${color} ${((i + 1) / colors.length) * 100}%`
             )
             .join(', ')})`
 
@@ -322,95 +207,50 @@ export default function ListonePage() {
 
   const toggleTarget = async (playerId: string) => {
     if (!user?.id) return
-
     const isAlreadyTarget = targetIds.includes(playerId)
 
     if (isAlreadyTarget) {
-      await supabase
+      const { error } = await supabase
         .from('user_targets')
         .delete()
         .eq('user_id', user.id)
         .eq('player_id', playerId)
-
-      setTargetIds((prev) => prev.filter((id) => id !== playerId))
+      if (!error) setTargetIds((prev) => prev.filter((id) => id !== playerId))
       return
     }
 
-    await supabase.from('user_targets').insert({
+    const { error } = await supabase.from('user_targets').insert({
       user_id: user.id,
       player_id: playerId,
     })
-
-    setTargetIds((prev) => [...prev, playerId])
+    if (!error) setTargetIds((prev) => [...prev, playerId])
   }
 
-  /*
-   * --------------------------------------------------------------
-   * FILTRI (Incluso lo switch dei giocatori svincolati)
-   * --------------------------------------------------------------
-   */
-
   const filteredPlayers = players.filter((player) => {
-    const normalizedSearch = searchTerm.trim().toLowerCase()
-
-    const matchesSearch =
-      !normalizedSearch ||
-      player.name?.toLowerCase().includes(normalizedSearch)
-
-    const matchesRole =
-      roleFilter === 'TUTTI' ||
-      player.role?.toUpperCase() === roleFilter.toUpperCase()
-
-    const matchesTeam =
-      teamFilter === 'TUTTE' || player.team === teamFilter
-
-    const matchesMinPgv =
-      minPgv === '' || (player.pgv ?? 0) >= Number(minPgv)
-
-    const matchesMaxPgv =
-      maxPgv === '' || (player.pgv ?? 0) <= Number(maxPgv)
-
+    const q = searchTerm.trim().toLowerCase()
+    const matchesSearch = !q || player.name?.toLowerCase().includes(q)
+    const matchesRole = roleFilter === 'TUTTI' || player.role?.toUpperCase() === roleFilter.toUpperCase()
+    const matchesTeam = teamFilter === 'TUTTE' || player.team === teamFilter
     const matchesFree = !showOnlyFree || !playerAssignedTeams[player.id]
-
-    return (
-      matchesSearch &&
-      matchesRole &&
-      matchesTeam &&
-      matchesMinPgv &&
-      matchesMaxPgv &&
-      matchesFree
-    )
+    return matchesSearch && matchesRole && matchesTeam && matchesFree
   })
 
   const handleResetFilters = () => {
     setSearchTerm('')
     setRoleFilter('TUTTI')
     setTeamFilter('TUTTE')
-    setMinPgv('')
-    setMaxPgv('')
     setShowOnlyFree(false)
     setCurrentPage(1)
   }
 
-  const totalPages =
-    Math.ceil(filteredPlayers.length / itemsPerPage) || 1
-
+  const totalPages = Math.ceil(filteredPlayers.length / itemsPerPage) || 1
   const safeCurrentPage = Math.min(currentPage, totalPages)
   const startIndex = (safeCurrentPage - 1) * itemsPerPage
-  const currentPlayers = filteredPlayers.slice(
-    startIndex,
-    startIndex + itemsPerPage
-  )
+  const currentPlayers = filteredPlayers.slice(startIndex, startIndex + itemsPerPage)
 
   useEffect(() => {
     setCurrentPage(1)
-  }, [searchTerm, roleFilter, teamFilter, minPgv, maxPgv, showOnlyFree])
-
-  useEffect(() => {
-    if (currentPage > totalPages) {
-      setCurrentPage(totalPages)
-    }
-  }, [currentPage, totalPages])
+  }, [searchTerm, roleFilter, teamFilter, showOnlyFree])
 
   if (loading) {
     return (
@@ -441,8 +281,6 @@ export default function ListonePage() {
 
       <main className="flex-1 min-w-0 p-5 md:p-8 xl:p-10 overflow-y-auto">
         <div className="max-w-[1500px] mx-auto space-y-6">
-
-          {/* HEADER */}
           <header className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-5">
             <div>
               <div className="flex items-center gap-2 mb-2">
@@ -453,40 +291,26 @@ export default function ListonePage() {
                   Mercato
                 </span>
               </div>
-
-              <h1 className="text-3xl md:text-4xl font-black tracking-tight text-white">
-                Listone
-              </h1>
-
+              <h1 className="text-3xl md:text-4xl font-black tracking-tight text-white">Listone</h1>
               <p className="mt-1.5 text-sm text-muted">
                 Cerca, filtra e seleziona i giocatori da tenere d'occhio.
               </p>
             </div>
 
             <div className="flex items-center gap-3">
-              <div className="px-4 py-2.5 rounded-xl bg-surface-elevated/70 border border-border/80">
-                <div className="flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-success" />
-                  <span className="text-xs font-bold text-muted">
-                    {remainingBudget} FM
-                  </span>
-                </div>
+              <div className="px-4 py-2.5 rounded-xl bg-surface-elevated/70 border border-border/80 flex items-center gap-2">
+                <Wallet className="w-4 h-4 text-success" />
+                <span className="text-xs font-bold text-muted">{remainingBudget} FM</span>
               </div>
-
               <div className="px-4 py-2.5 rounded-xl bg-surface-elevated/70 border border-border/80">
-                <span className="text-xs font-bold text-muted">
-                  {targetIds.length} obiettivi
-                </span>
+                <span className="text-xs font-bold text-muted">{targetIds.length} obiettivi</span>
               </div>
             </div>
           </header>
 
-          {/* FILTRI */}
           <section className="bg-surface-elevated/80 border border-border/80 rounded-2xl shadow-xl overflow-hidden">
             <div className="p-5 md:p-6 space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[1.5fr_0.8fr_1fr_0.65fr_0.65fr_auto] gap-4 items-end">
-
-                {/* RICERCA */}
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-[1.6fr_0.8fr_1fr_auto] gap-4 items-end">
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-black uppercase tracking-wider text-muted">
                     Cerca calciatore
@@ -503,7 +327,6 @@ export default function ListonePage() {
                   </div>
                 </div>
 
-                {/* RUOLO */}
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-black uppercase tracking-wider text-muted">
                     Ruolo
@@ -521,7 +344,6 @@ export default function ListonePage() {
                   </select>
                 </div>
 
-                {/* SQUADRA */}
                 <div className="space-y-1.5">
                   <label className="text-[10px] font-black uppercase tracking-wider text-muted">
                     Squadra
@@ -532,57 +354,18 @@ export default function ListonePage() {
                     className="w-full bg-background/70 border border-border rounded-xl px-4 py-3 text-sm text-white outline-none focus:border-primary transition cursor-pointer"
                   >
                     <option value="TUTTE">Tutte le squadre</option>
-                    {availableTeams.map((teamName) => (
-                      <option key={teamName} value={teamName}>
-                        {teamName}
+                    {availableTeams.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                {/* PARTITE GIOCATE A VOTO */}
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase tracking-wider text-muted">
-                    PGv min
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={minPgv}
-                    onChange={(e) => setMinPgv(e.target.value)}
-                    placeholder="Min"
-                    className="w-full bg-background/70 border border-border rounded-xl px-4 py-3 text-sm text-white placeholder:text-muted-2 outline-none focus:border-primary transition"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase tracking-wider text-muted">
-                    PGv max
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={maxPgv}
-                    onChange={(e) => setMaxPgv(e.target.value)}
-                    placeholder="Max"
-                    className="w-full bg-background/70 border border-border rounded-xl px-4 py-3 text-sm text-white placeholder:text-muted-2 outline-none focus:border-primary transition"
-                  />
-                </div>
-
-                {/* RESET */}
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  disabled={
-                    !searchTerm &&
-                    roleFilter === 'TUTTI' &&
-                    teamFilter === 'TUTTE' &&
-                    !minPgv &&
-                    !maxPgv &&
-                    !showOnlyFree
-                  }
+                  disabled={!searchTerm && roleFilter === 'TUTTI' && teamFilter === 'TUTTE' && !showOnlyFree}
                   className="h-[46px] inline-flex items-center justify-center gap-2 px-4 rounded-xl border border-border bg-surface/60 text-xs font-bold text-muted hover:text-white hover:bg-surface-hover disabled:opacity-30 disabled:cursor-not-allowed transition"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -590,11 +373,11 @@ export default function ListonePage() {
                 </button>
               </div>
 
-              {/* SWITCH SOLO SVINCOLATI */}
               <div className="flex items-center gap-3 pt-2 border-t border-border/50">
                 <button
                   type="button"
                   onClick={() => setShowOnlyFree(!showOnlyFree)}
+                  aria-pressed={showOnlyFree}
                   className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
                     showOnlyFree ? 'bg-primary' : 'bg-surface border border-border'
                   }`}
@@ -605,27 +388,23 @@ export default function ListonePage() {
                     }`}
                   />
                 </button>
-                <span className="text-xs font-bold text-white cursor-pointer" onClick={() => setShowOnlyFree(!showOnlyFree)}>
+                <span
+                  className="text-xs font-bold text-white cursor-pointer"
+                  onClick={() => setShowOnlyFree(!showOnlyFree)}
+                >
                   Mostra solo giocatori svincolati
                 </span>
               </div>
             </div>
 
-            {/* RISULTATI */}
-            <div className="px-5 md:px-6 py-3.5 border-t border-border/70 bg-background/20 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-muted">
-                <span className="font-bold text-white">
-                  {filteredPlayers.length}
-                </span>{' '}
-                calciatori trovati
-              </div>
+            <div className="px-5 md:px-6 py-3.5 border-t border-border/70 bg-background/20 text-xs text-muted">
+              <span className="font-bold text-white">{filteredPlayers.length}</span> calciatori trovati
             </div>
           </section>
 
-          {/* TABELLA */}
           <section className="bg-surface-elevated/80 border border-border/80 rounded-2xl shadow-xl overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[900px]">
+              <table className="w-full text-left border-collapse min-w-[820px]">
                 <thead>
                   <tr className="border-b border-border bg-background/30">
                     <th className="px-5 md:px-6 py-4 text-[10px] font-black uppercase tracking-wider text-muted-2">
@@ -636,9 +415,6 @@ export default function ListonePage() {
                     </th>
                     <th className="px-5 md:px-6 py-4 text-[10px] font-black uppercase tracking-wider text-muted-2">
                       Squadra / Proprietario
-                    </th>
-                    <th className="px-5 md:px-6 py-4 text-right text-[10px] font-black uppercase tracking-wider text-muted-2">
-                      PGv
                     </th>
                     <th className="px-5 md:px-6 py-4 text-right text-[10px] font-black uppercase tracking-wider text-muted-2">
                       FantaMedia
@@ -660,12 +436,9 @@ export default function ListonePage() {
                         <tr
                           key={player.id}
                           className={`group transition ${
-                            player.is_out
-                              ? 'bg-danger/5 hover:bg-danger/10'
-                              : 'hover:bg-surface-hover/50'
+                            player.is_out ? 'bg-danger/5 hover:bg-danger/10' : 'hover:bg-surface-hover/50'
                           }`}
                         >
-                          {/* NOME */}
                           <td className="px-5 md:px-6 py-4">
                             <div className="flex items-center gap-3">
                               <div
@@ -677,13 +450,10 @@ export default function ListonePage() {
                               >
                                 {player.name.slice(0, 2).toUpperCase()}
                               </div>
-
                               <div className="min-w-0">
                                 <div
                                   className={`font-bold text-sm truncate ${
-                                    player.is_out
-                                      ? 'text-muted-2 line-through'
-                                      : 'text-white'
+                                    player.is_out ? 'text-muted-2 line-through' : 'text-white'
                                   }`}
                                 >
                                   {player.name}
@@ -697,7 +467,6 @@ export default function ListonePage() {
                             </div>
                           </td>
 
-                          {/* RUOLO */}
                           <td className="px-5 md:px-6 py-4">
                             <span
                               className={`inline-flex min-w-8 justify-center px-2.5 py-1 rounded-lg text-[10px] font-black border ${
@@ -714,22 +483,19 @@ export default function ListonePage() {
                             </span>
                           </td>
 
-                          {/* SQUADRA / PROPRIETARIO */}
                           <td className="px-5 md:px-6 py-4">
                             <div className="flex items-center gap-3">
-                              <TeamFlag
-                                teamData={teamData}
-                                playerTeam={player.team}
-                              />
+                              <TeamFlag teamData={teamData} playerTeam={player.team} />
                               <div className="min-w-0">
                                 <div className="text-[11px] uppercase font-black tracking-wider truncate">
                                   {teamData?.alias ?? player.team}
                                 </div>
-                                
-                                {/* Mostra il nome della squadra di lega se assegnato, altrimenti "Svincolato" */}
                                 {assignedTeamName ? (
-                                  <span className="inline-block mt-0.5 text-[10px] font-bold text-accent bg-accent/10 px-2 py-0.5 rounded border border-accent/20 truncate max-w-[140px]" title={assignedTeamName}>
-                                    Assegnato a: {assignedTeamName}
+                                  <span
+                                    className="inline-block mt-0.5 text-[10px] font-bold text-accent bg-accent/10 px-2 py-0.5 rounded border border-accent/20 truncate max-w-[160px]"
+                                    title={assignedTeamName}
+                                  >
+                                    {assignedTeamName}
                                   </span>
                                 ) : (
                                   <span className="inline-block mt-0.5 text-[10px] font-semibold text-success">
@@ -740,14 +506,6 @@ export default function ListonePage() {
                             </div>
                           </td>
 
-                          {/* PARTITE GIOCATE A VOTO */}
-                          <td className="px-5 md:px-6 py-4 text-right">
-                            <span className="text-sm font-bold text-white">
-                              {player.pgv ?? 0}
-                            </span>
-                          </td>
-
-                          {/* FANTAMEDIA */}
                           <td className="px-5 md:px-6 py-4 text-right">
                             <div className="inline-flex flex-col items-end">
                               <span
@@ -763,25 +521,18 @@ export default function ListonePage() {
                             </div>
                           </td>
 
-                          {/* OBIETTIVO */}
                           <td className="px-5 md:px-6 py-4 text-center">
                             <button
                               type="button"
                               disabled={player.is_out}
-                              onClick={() =>
-                                !player.is_out && toggleTarget(player.id)
-                              }
-                              title={
-                                isTarget
-                                  ? 'Rimuovi dagli obiettivi'
-                                  : 'Aggiungi agli obiettivi'
-                              }
+                              onClick={() => !player.is_out && toggleTarget(player.id)}
+                              title={isTarget ? 'Rimuovi dagli obiettivi' : 'Aggiungi agli obiettivi'}
                               className={`w-9 h-9 rounded-xl inline-flex items-center justify-center border transition-all cursor-pointer ${
                                 player.is_out
                                   ? 'bg-background/30 text-muted-2 border-border opacity-30 cursor-not-allowed'
                                   : isTarget
-                                  ? 'bg-accent/15 text-accent border-accent/30 shadow-sm shadow-accent/10 cursor-pointer'
-                                  : 'bg-background/50 text-muted-2 border-border hover:text-accent hover:border-accent/30 hover:bg-accent/5 cursor-pointer'
+                                  ? 'bg-accent/15 text-accent border-accent/30 shadow-sm shadow-accent/10'
+                                  : 'bg-background/50 text-muted-2 border-border hover:text-accent hover:border-accent/30 hover:bg-accent/5'
                               }`}
                             >
                               <Target className="w-4 h-4" />
@@ -792,13 +543,11 @@ export default function ListonePage() {
                     })
                   ) : (
                     <tr>
-                      <td colSpan={6} className="py-20 text-center">
+                      <td colSpan={5} className="py-20 text-center">
                         <div className="flex flex-col items-center gap-3">
                           <Search className="w-8 h-8 text-muted-2" />
                           <div>
-                            <p className="text-sm font-bold text-muted">
-                              Nessun calciatore trovato
-                            </p>
+                            <p className="text-sm font-bold text-muted">Nessun calciatore trovato</p>
                             <p className="text-xs text-muted-2 mt-1">
                               Prova a modificare i filtri di ricerca.
                             </p>
@@ -819,7 +568,6 @@ export default function ListonePage() {
               </table>
             </div>
 
-            {/* PAGINAZIONE */}
             <div className="px-5 md:px-6 py-4 border-t border-border/70 bg-background/20 flex flex-col sm:flex-row items-center justify-between gap-4">
               <div className="flex items-center gap-3 text-xs text-muted-2">
                 <span>Mostra</span>
@@ -837,38 +585,25 @@ export default function ListonePage() {
                   <option value={100}>100</option>
                 </select>
                 <span>
-                  di{' '}
-                  <strong className="text-muted">
-                    {filteredPlayers.length}
-                  </strong>
+                  di <strong className="text-muted">{filteredPlayers.length}</strong>
                 </span>
               </div>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    setCurrentPage((prev) => Math.max(prev - 1, 1))
-                  }
+                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
                   disabled={safeCurrentPage === 1}
                   className="w-9 h-9 rounded-xl bg-surface-elevated border border-border text-muted hover:text-white hover:bg-surface-hover disabled:opacity-30 disabled:cursor-not-allowed transition inline-flex items-center justify-center"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-
                 <div className="px-3 text-xs font-bold text-muted">
-                  Pagina{' '}
-                  <span className="text-white">{safeCurrentPage}</span> di{' '}
-                  {totalPages}
+                  Pagina <span className="text-white">{safeCurrentPage}</span> di {totalPages}
                 </div>
-
                 <button
                   type="button"
-                  onClick={() =>
-                    setCurrentPage((prev) =>
-                      Math.min(prev + 1, totalPages)
-                    )
-                  }
+                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
                   disabled={safeCurrentPage === totalPages}
                   className="w-9 h-9 rounded-xl bg-surface-elevated border border-border text-muted hover:text-white hover:bg-surface-hover disabled:opacity-30 disabled:cursor-not-allowed transition inline-flex items-center justify-center"
                 >
