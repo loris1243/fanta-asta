@@ -33,6 +33,39 @@ export type ActionResult = {
   importedCount?: number
 }
 
+export async function updateTeamBudget(
+  teamId: string,
+  newBudget: number
+): Promise<ActionResult> {
+  try {
+    if (!teamId) {
+      return { success: false, error: 'Squadra non valida.' }
+    }
+
+    const parsedBudget = Number(newBudget)
+    if (Number.isNaN(parsedBudget) || parsedBudget < 0) {
+      return { success: false, error: 'Il budget deve essere un numero valido >= 0.' }
+    }
+
+    const { error } = await supabaseAdmin
+      .from('league_teams')
+      .update({ budget: parsedBudget })
+      .eq('id', teamId)
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    return { success: true }
+  } catch (err: any) {
+    console.error('Errore durante updateTeamBudget:', err)
+    return {
+      success: false,
+      error: err.message || 'Errore imprevisto durante l’aggiornamento del budget.',
+    }
+  }
+}
+
 export async function swapPlayerTeam(
   leagueTeamPlayerId: string,
   targetTeamId: string
